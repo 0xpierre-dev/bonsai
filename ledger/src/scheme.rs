@@ -344,6 +344,10 @@ impl Stream {
         if !self.path_accepted {
             return None;
         }
+        // One randomizer, sixteen FORS proofs, then two pieces per XMSS layer.
+        if self.piece == 1 + FORS_TREES + 2 * HEIGHTS.len() {
+            return Some(0);
+        }
         let fors_trees = FORS_TREES;
         let size = if self.piece == 0 {
             out[..N].copy_from_slice(&self.randomizer);

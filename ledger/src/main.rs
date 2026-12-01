@@ -121,6 +121,13 @@ fn handle_apdu<'a>(
     ins: Instruction,
     signer: &mut Signer,
 ) -> Result<io::CommandResponse<'a>, AppSW> {
+    if matches!(
+        ins,
+        Instruction::Nop | Instruction::Next | Instruction::Fill(_) | Instruction::LeafPage(_)
+    ) && !command.get_data().is_empty()
+    {
+        return Err(AppSW::WrongApduLength);
+    }
     match ins {
         Instruction::Nop => Ok(command.into_response()),
         Instruction::Next => {

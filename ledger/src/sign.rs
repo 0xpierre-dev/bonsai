@@ -31,14 +31,11 @@ impl Signer {
     /// whole signature has been sent, `None` when no signature was started.
     pub fn next_chunk(&mut self, out: &mut [u8; CHUNK_BYTES]) -> Option<usize> {
         if self.sent == self.piece_len {
-            self.sent = 0;
             self.piece_len = {
                 let (key, stream) = self.session.as_mut()?;
-                stream
-                    .as_mut()?
-                    .next_piece(key, &mut self.piece)
-                    .unwrap_or(0)
+                stream.as_mut()?.next_piece(key, &mut self.piece)?
             };
+            self.sent = 0;
         }
         let len = (self.piece_len - self.sent).min(CHUNK_BYTES);
         out[..len].copy_from_slice(&self.piece[self.sent..self.sent + len]);

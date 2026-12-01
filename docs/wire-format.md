@@ -13,6 +13,8 @@ A public key is exactly 40 bytes, the 20-byte public seed S followed by the 20-b
 
 Each FORS proof contains one 20-byte secret followed by nine 20-byte sibling nodes, starting at the leaf. Each XMSS layer contains a four-byte unsigned big-endian WOTS+C counter, 54 consecutive 20-byte chain elements, and one 20-byte sibling at each height, starting at the leaf. The top-first height description is [9, 6, 7, 7]. A-g8 retains every leaf.
 
+The public verifier assumes the caller supplies the intended public key and the exact message to authenticate. The caller defines transaction serialization and replay protection. The research signer uses public fixtures that anyone can reproduce. It authenticates host-supplied paths against its root or its session key. The fixtures demonstrate interoperability and do not establish a forgery bound.
+
 ## Hashes and addresses
 
 In the formulas, || concatenates raw bytes and first20 takes the first 20 bytes. ASCII domain strings exclude a terminator. A compressed address A has 22 bytes: a one-byte layer, an eight-byte big-endian tree number, a one-byte type, then three four-byte big-endian unsigned words (a, b, c). Unused fields are zero.
@@ -37,4 +39,4 @@ F(A, X) = first20(SHA-256(S || 44 zero bytes || A || X)). T(A, X) = first20(SHA-
 4. For chain c with digit d, start at its supplied element and apply F at type 0 with (leaf, c, step) for step d through 6 inclusive. A digit of 7 already identifies the endpoint. Hash the 54 ordered endpoints together with T at type 1. Fold its h siblings using T at type 2. Use the recovered root as V for the next layer and replace J with tree.
 5. Accept only if all bytes have been consumed and the root recovered at the fourth layer equals the public-key root.
 
-The research signer searches unsigned 32-bit counters from zero, in big-endian order. Its candidate R is first20(HMAC-SHA-512 keyed by the fixture PRF seed over S || ASCII `M-Balanced/FORS+C/v1` || M || counter)). Only R appears in the signature. Separately, it selects the first WOTS counter meeting the digit sum for each layer and serializes that counter. Verification checks the encoded conditions and root. It does not replay the counter searches.
+The research signer searches unsigned 32-bit counters from zero, in big-endian order. Its candidate R is first20(HMAC-SHA-512 keyed by the fixture PRF seed over S || ASCII `M-Balanced/FORS+C/v1` || M || counter). Only R appears in the signature. Separately, it selects the first WOTS counter meeting the digit sum for each layer and serializes that counter. Verification checks the encoded conditions and root. It does not replay the counter searches.

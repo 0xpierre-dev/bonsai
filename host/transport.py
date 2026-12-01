@@ -23,6 +23,8 @@ class SpeculosTransport:
     def exchange(self, apdu):
         self.sock.sendall(struct.pack(">I", len(apdu)) + apdu)
         (length,) = struct.unpack(">I", self._recv(4))
+        if length > 255:
+            raise ValueError("response exceeds the short APDU body limit")
         response = self._recv(length + 2)
         return response[:-2], int.from_bytes(response[-2:], "big")
 
@@ -40,6 +42,12 @@ class HidTransport:
         return bytes(data), sw
 
 
+class ApduError(RuntimeError):
+    def __init__(self, ins, p1, p2, status):
+        super().__init__(f"INS {ins:#04x} P1 {p1} P2 {p2:#04x} returned {status:#06x}")
+        self.status = status
+
+
 class App:
     def __init__(self, transport):
         self.transport = transport
@@ -48,6 +56,5 @@ class App:
         apdu = bytes([CLA, ins, p1, p2, len(data)]) + data
         response, sw = self.transport.exchange(apdu)
         if sw != 0x9000:
-            raise RuntimeError(f"INS {ins:#04x} P1 {p1} P2 {p2:#04x} returned {sw:#06x}")
+            raise ApduError(ins, p1, p2, sw)
         return response
-

@@ -104,5 +104,3 @@ def verify(public_key, message, signature):
             value = hash512(address(layer, tree, 2, 0, height, leaf), pair)
         index = tree
     return value == root and at == len(signature)
-
-

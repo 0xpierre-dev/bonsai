@@ -1,7 +1,7 @@
 """Reproduce a public fixture signature with the Nano S+ research app."""
 import argparse
 from pathlib import Path
-from transport import App, HidTransport, SpeculosTransport
+from transport import ApduError, App, HidTransport, SpeculosTransport
 from verify import HEIGHTS, NODE_BYTES, address, chain, message_digest, tree_hashes, verify
 
 
@@ -74,8 +74,13 @@ def sign(app, pk, top, cache, number):
         if key in cache:
             levels, tag = cache[key]
             path = path_for(levels, leaf)
-            app.send(0x2a, p1=layer, data=path + tag)
-        else:
+            try:
+                app.send(0x2a, p1=layer, data=path + tag)
+            except ApduError as error:
+                if error.status != 0x6a80:
+                    raise
+                del cache[key]
+        if key not in cache:
             proof = app.send(0x29, p1=layer)
             if len(proof) != 140 + 32:
                 raise ValueError("invalid cache certificate length")
