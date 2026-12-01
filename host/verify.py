@@ -1,11 +1,13 @@
-"""Independent A-g8 verifier derived from the Python hardware measurement host."""
+"""Second ZPQ-SHA2-160 verifier, written separately from the Rust one."""
 import hashlib
 import struct
 
 NODE_BYTES = 20
 HEIGHTS = (9, 6, 7, 7)  # Top first.
-FORS_DOMAIN = b"M-Balanced/FORS+C/v1"
-WOTS_DOMAIN = b"M-Balanced/WOTS+C/v1"
+MESSAGE_LABEL = b"ZPQ-SHA2-160/FORS/v1"
+SIGNATURE_BYTES = 8360
+MESSAGE_CHAINS = 54   # Base-8 digits of a 160-bit node, padded with two zero bits.
+CHECKSUM_CHAINS = 3   # The checksum is at most 54 * 7 = 378 < 8**3.
 
 def address(layer, tree, kind, first=0, second=0, third=0):
     return struct.pack(">BQBIII", layer, tree, kind, first, second, third)
@@ -29,7 +31,7 @@ def tree_hashes(seed_bytes):
 
 
 def message_digest(randomizer, public_key, message):
-    inner = hashlib.sha512(randomizer + public_key + FORS_DOMAIN + message).digest()
+    inner = hashlib.sha512(randomizer + public_key + MESSAGE_LABEL + message).digest()
     block = hashlib.sha512(randomizer + public_key[:NODE_BYTES] + inner + bytes(4)).digest()
     return int.from_bytes(block[:31], "big") >> (248 - 181)
 
@@ -40,9 +42,17 @@ def chain(hash256, layer, tree, leaf, chain_index, value, start, end):
     return value
 
 
+def wots_digits(node):
+    """Base-8 digits of a signed node, most significant first, then its checksum digits."""
+    value = int.from_bytes(node, "big") << (MESSAGE_CHAINS * 3 - NODE_BYTES * 8)
+    digits = [(value >> (i * 3)) & 7 for i in reversed(range(MESSAGE_CHAINS))]
+    checksum = sum(7 - digit for digit in digits)
+    return digits + [(checksum >> (i * 3)) & 7 for i in reversed(range(CHECKSUM_CHAINS))]
+
+
 def verify(public_key, message, signature):
     """Recover the root using only the signed message and public data."""
-    if len(public_key) != 2 * NODE_BYTES or len(signature) != 8136:
+    if len(public_key) != 2 * NODE_BYTES or len(signature) != SIGNATURE_BYTES:
         return False
     pk_seed, root = public_key[:NODE_BYTES], public_key[NODE_BYTES:]
     hash256, hash512 = tree_hashes(pk_seed)
@@ -76,18 +86,7 @@ def verify(public_key, message, signature):
 
     for layer, tree_height in enumerate(reversed(heights)):
         tree, leaf = divmod(index, 1 << tree_height)
-        counter = signature[at:at + 4]
-        at += 4
-        data = WOTS_DOMAIN + pk_seed + address(layer, tree, 0, leaf) + value + counter
-        encoded_digits = hashlib.sha256(data).digest()
-        wots_digest = int.from_bytes(encoded_digits[:NODE_BYTES], "big")
-        wots_digest <<= 54 * 3 - NODE_BYTES * 8
-        digits = [
-            (wots_digest >> (i * 3)) & 7
-            for i in reversed(range(54))
-        ]
-        if sum(digits) != 229:
-            return False
+        digits = wots_digits(value)
         endpoints = []
         for chain_index, digit in enumerate(digits):
             element = signature[at:at + NODE_BYTES]

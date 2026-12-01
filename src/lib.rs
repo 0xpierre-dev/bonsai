@@ -1,4 +1,5 @@
-//! An experimental hash-based signature scheme proposed for Zcash transparent outputs.
+//! ZPQ-SHA2-160: an experimental hash-based signature scheme proposed for Zcash transparent
+//! outputs. See `docs/spec.md` for the full definition.
 //!
 //! [`verify`] needs no allocation and no standard library. [`SigningKey`] is the reference
 //! signer, behind the default `sign` feature.

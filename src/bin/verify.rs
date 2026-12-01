@@ -9,9 +9,7 @@ fn main() -> ExitCode {
     let read = |path: &PathBuf| fs::read(path).map_err(|e| format!("{}: {e}", path.display()));
     let inputs = (|| Ok::<_, String>((read(key)?, read(message)?, read(signature)?)))();
     match inputs {
-        Ok((key, message, signature))
-            if pq_transparent_hash_scheme::verify(&key, &message, &signature) =>
-        {
+        Ok((key, message, signature)) if zpq_sha2_160::verify(&key, &message, &signature) => {
             println!("Signature verified.");
             ExitCode::SUCCESS
         }

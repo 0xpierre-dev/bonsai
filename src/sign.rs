@@ -57,7 +57,17 @@ impl SigningKey {
     /// Signs the exact `message` bytes.
     #[must_use]
     pub fn sign(&self, message: &[u8]) -> [u8; SIGNATURE_BYTES] {
-        let (randomizer, digest) = self.randomizer(message);
+        self.sign_with(message, |grind| grind == 0)
+    }
+
+    /// Signs with the first randomizer whose grinding bits satisfy `accept`. Tests use this
+    /// to build signatures that break the grinding rule and nothing else.
+    pub(crate) fn sign_with(
+        &self,
+        message: &[u8],
+        accept: impl Fn(u32) -> bool,
+    ) -> [u8; SIGNATURE_BYTES] {
+        let (randomizer, digest) = self.randomizer(message, accept);
         let mut out = Vec::with_capacity(SIGNATURE_BYTES);
         out.extend(randomizer);
 
@@ -81,7 +91,7 @@ impl SigningKey {
     }
 
     /// Tries counters from zero until the message digest has its required zero bits.
-    fn randomizer(&self, message: &[u8]) -> (Node, MessageDigest) {
+    fn randomizer(&self, message: &[u8], accept: impl Fn(u32) -> bool) -> (Node, MessageDigest) {
         let mut mac =
             Hmac::<Sha512>::new_from_slice(&self.sk_prf).expect("HMAC takes a key of any length");
         mac.update(&self.public_key[..N]);
@@ -92,7 +102,7 @@ impl SigningKey {
             let mut randomizer = [0; N];
             randomizer.copy_from_slice(&tag.into_bytes()[..N]);
             let digest = message_digest(&randomizer, &self.public_key, message);
-            if digest.grind == 0 {
+            if accept(digest.grind) {
                 return (randomizer, digest);
             }
         }
@@ -138,14 +148,7 @@ impl SigningKey {
 
     /// Appends the one-time signature of `message` under the key at `key`.
     fn wots_sign(&self, key: Position, message: &Node, out: &mut Vec<u8>) {
-        let (counter, digits) = (0..=u32::MAX)
-            .find_map(|counter: u32| {
-                let counter = counter.to_be_bytes();
-                wots::digits(&self.hashes, key, message, &counter).map(|digits| (counter, digits))
-            })
-            .expect("about one counter in 900 is accepted");
-        out.extend(counter);
-        for (chain, digit) in digits.into_iter().enumerate() {
+        for (chain, digit) in wots::digits(message).into_iter().enumerate() {
             let secret = self.wots_secret(key, chain);
             out.extend(wots::chain(&self.hashes, key, chain, secret, 0, digit));
         }

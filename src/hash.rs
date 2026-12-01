@@ -66,7 +66,6 @@ impl Position {
 /// The two tree hashes, each started from the public seed padded to one hash block.
 #[derive(Clone)]
 pub(crate) struct Hashes {
-    pub pk_seed: Node,
     short: Sha256,
     long: Sha512,
 }
@@ -74,7 +73,6 @@ pub(crate) struct Hashes {
 impl Hashes {
     pub(crate) fn new(pk_seed: &Node) -> Self {
         Self {
-            pk_seed: *pk_seed,
             short: Sha256::new()
                 .chain_update(pk_seed)
                 .chain_update([0; 64 - N]),

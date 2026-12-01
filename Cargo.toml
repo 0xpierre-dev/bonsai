@@ -1,11 +1,11 @@
 [package]
-name = "pq-transparent-hash-scheme"
+name = "zpq-sha2-160"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.87"
 license = "Apache-2.0"
 publish = false
-description = "Post-quantum Transparent Signature Scheme for Zcash"
+description = "ZPQ-SHA2-160, an experimental hash-based signature scheme for Zcash transparent outputs"
 
 [features]
 default = ["sign"]
