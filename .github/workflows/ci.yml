@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  reference:
+    name: Verifier, signer and vectors
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup toolchain install 1.87 --profile minimal
+          rustup default stable
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - name: The verifier builds without the signer or an allocator
+        run: cargo clippy --locked --no-default-features --lib -- -D warnings
+      - run: cargo test --locked
+      - name: Minimum supported Rust version
+        run: cargo +1.87 check --locked --all-targets
+      - name: Python verifier agrees on every vector
+        working-directory: host
+        run: python3 -m unittest test_vectors test_transport
+
+  firmware:
+    name: Firmware matches the reference signer
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Build the Nano S Plus app in the pinned image
+        run: ./ledger/build.sh
+      - name: Sign in the emulator and compare with the vectors
+        run: |
+          ./ledger/speculos.sh > emulator.log 2>&1 &
+          for _ in $(seq 60); do
+            if (exec 3<>/dev/tcp/127.0.0.1/9999) 2>/dev/null; then break; fi
+            sleep 2
+          done
+          python3 host/check_emulator.py
+          for number in 130 139; do
+            python3 host/sign_fixture.py "$number" "$RUNNER_TEMP/$number.sig"
+            cmp "$RUNNER_TEMP/$number.sig" "vectors/$number.sig"
+          done
+      - name: Emulator log
+        if: failure()
+        run: tail -n 100 emulator.log
