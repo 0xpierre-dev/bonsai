@@ -1,0 +1,29 @@
+[package]
+name = "ag8-fixture"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+ledger_device_sdk = { version = "=1.42.2", features = ["io_new", "nano_nbgl"] }
+hybrid-array = { version = "0.3", features = ["extra-sizes"] }
+typenum = "1"
+zerocopy = { version = "0.7.34", features = ["derive"] }
+sha2 = { version = "0.10", default-features = false }
+hmac = "0.12"
+
+[package.metadata.ledger]
+name = "A-g8 Test Keys"
+curve = ["secp256k1"]
+flags = "0"
+path = ["44'/1'"]
+nanosplus = { icon = "icons/crab_14x14.gif" }
+
+[profile.release]
+opt-level = "z"
+lto = true
+[profile.release.package.sha2]
+opt-level = 3
+
+[workspace]

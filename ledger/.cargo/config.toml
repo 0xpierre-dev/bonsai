@@ -1,0 +1,5 @@
+[unstable]
+build-std = ["core", "alloc"]
+build-std-features = ["compiler-builtins-mem"]
+[env]
+HEAP_SIZE = "2048"
