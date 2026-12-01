@@ -48,9 +48,9 @@ impl From<io::CommError> for AppSW {
 pub enum Instruction {
     Nop,
     Next,
-    BalancedKeygen,
-    BalancedStart,
-    BalancedPath { more: bool },
+    Setup,
+    Start,
+    TopPath { more: bool },
     Fill(u8),
     CachedPath(u8),
     LeafPage(u8),
@@ -66,10 +66,10 @@ impl TryFrom<ApduHeader> for Instruction {
             (0x2b, page @ 0..=10, 0) => Ok(Instruction::LeafPage(page)),
             (0x03, 0, 0) => Ok(Instruction::Nop),
             (0x21, 0, 0) => Ok(Instruction::Next),
-            (0x24, 19, 2) => Ok(Instruction::BalancedKeygen),
-            (0x25, 0, 7) => Ok(Instruction::BalancedStart),
-            (0x26, part @ 0..=1, 0) => Ok(Instruction::BalancedPath { more: part == 1 }),
-            (0x03 | 0x21 | 0x24..=0x27, _, _) => Err(AppSW::WrongP1P2),
+            (0x24, 0, 0) => Ok(Instruction::Setup),
+            (0x25, 0, 0) => Ok(Instruction::Start),
+            (0x26, part @ 0..=1, 0) => Ok(Instruction::TopPath { more: part == 1 }),
+            (0x03 | 0x21 | 0x24..=0x26 | 0x29..=0x2b, _, _) => Err(AppSW::WrongP1P2),
             _ => Err(AppSW::InsNotSupported),
         }
     }
@@ -80,7 +80,7 @@ fn home() -> NbglHomeAndSettings {
         NbglGlyph::from_include(include_gif!("glyphs/home_nano_nbgl.png", NBGL));
 
     NbglHomeAndSettings::new().glyph(&GLYPH).infos(
-        "A-g8 Test Keys",
+        "ZPQ Test Keys",
         env!("CARGO_PKG_VERSION"),
         "Valar Group",
     )
@@ -137,22 +137,22 @@ fn handle_apdu<'a>(
             response.append(&chunk[..len])?;
             Ok(response)
         }
-        Instruction::BalancedKeygen => {
+        Instruction::Setup => {
             let iteration = iteration(command.get_data())?;
             let public_key = signer.keygen(iteration);
             let mut response = command.into_response();
             response.append(&public_key)?;
             Ok(response)
         }
-        Instruction::BalancedStart => {
+        Instruction::Start => {
             let iteration = iteration(command.get_data())?;
             let index = signer.start(iteration).ok_or(AppSW::NoSignature)?;
             let mut response = command.into_response();
             response.append(&index.to_be_bytes())?;
             Ok(response)
         }
-        Instruction::BalancedPath { more } => {
-            if !signer.balanced_path(command.get_data(), more) {
+        Instruction::TopPath { more } => {
+            if !signer.top_path(command.get_data(), more) {
                 return Err(AppSW::BadCachePath);
             }
             Ok(command.into_response())

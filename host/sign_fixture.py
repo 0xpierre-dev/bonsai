@@ -2,7 +2,11 @@
 import argparse
 from pathlib import Path
 from transport import ApduError, App, HidTransport, SpeculosTransport
-from verify import HEIGHTS, NODE_BYTES, address, chain, message_digest, tree_hashes, verify
+from verify import (CHECKSUM_CHAINS, HEIGHTS, MESSAGE_CHAINS, NODE_BYTES, SIGNATURE_BYTES, address,
+                    chain, message_digest, tree_hashes, verify)
+
+WOTS_CHAINS = MESSAGE_CHAINS + CHECKSUM_CHAINS
+FORS_END = NODE_BYTES + 16 * 10 * NODE_BYTES
 
 
 def fixture_seed(role, key_number):
@@ -11,7 +15,7 @@ def fixture_seed(role, key_number):
 
 
 def fixture_message(number):
-    return b"keystone pq signature benchmark message."[:32] + number.to_bytes(4, "big")
+    return b"ZPQ-SHA2-160 fixture message no." + number.to_bytes(4, "big")
 
 
 def tree_levels(pk_seed, layer, tree, leaves):
@@ -33,7 +37,7 @@ def fixture_top_tree(key_number):
     leaves = []
     for leaf in range(512):
         ends = []
-        for i in range(54):
+        for i in range(WOTS_CHAINS):
             secret = short(address(3, 0, 5, leaf, i), sk_seed)
             ends.append(chain(short, 3, 0, leaf, i, secret, 0, 7))
         leaves.append(long(address(3, 0, 1, leaf), b"".join(ends)))
@@ -59,15 +63,15 @@ def sign(app, pk, top, cache, number):
                 raise ValueError("device crossed a signature piece boundary")
             signature.extend(piece)
 
-    top_index = app.send(0x25, p2=7, data=number.to_bytes(4, "big"))
+    top_index = app.send(0x25, data=number.to_bytes(4, "big"))
     if len(top_index) != 2:
         raise ValueError("invalid top leaf response")
     app.send(0x26, data=path_for(top, int.from_bytes(top_index, "big")))
     drain(20)
     index = message_digest(bytes(signature), pk, message) & ((1 << 29) - 1)
-    drain(3220)
+    drain(FORS_END)
     for layer in (0, 1):
-        drain(len(signature) + 4 + 54 * 20)
+        drain(len(signature) + WOTS_CHAINS * NODE_BYTES)
         tree, leaf = divmod(index, 128)
         index = tree
         key = (pk, layer, tree)
@@ -92,7 +96,7 @@ def sign(app, pk, top, cache, number):
                 raise ValueError("public leaves differ from certified path")
             cache[key] = levels, proof[140:]
         signature.extend(path)
-    drain(8136)
+    drain(SIGNATURE_BYTES)
     if app.send(0x21) or not verify(pk, message, bytes(signature)):
         raise ValueError("device signature failed independent verification")
     return bytes(signature)
@@ -110,7 +114,7 @@ def main():
     transport = HidTransport() if args.usb else SpeculosTransport("127.0.0.1", args.port, 240)
     app = App(transport)
     pk, top = fixture_top_tree(0)
-    if app.send(0x24, p1=19, p2=2, data=bytes(4)) != pk:
+    if app.send(0x24, data=bytes(4)) != pk:
         raise ValueError("device fixture key mismatch")
     signature = sign(app, pk, top, {}, args.number)
     with args.output.open("xb") as output:

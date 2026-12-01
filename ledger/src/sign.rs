@@ -99,7 +99,7 @@ impl Signer {
             .nth(usize::from(page))
     }
 
-    pub fn balanced_path(&mut self, path: &[u8], more: bool) -> bool {
+    pub fn top_path(&mut self, path: &[u8], more: bool) -> bool {
         match &mut self.session {
             Some((key, Some(stream))) => stream.accept_top_path(key, path, more),
             _ => false,

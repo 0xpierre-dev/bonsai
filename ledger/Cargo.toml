@@ -1,5 +1,5 @@
 [package]
-name = "ag8-fixture"
+name = "zpq-fixture"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
@@ -14,10 +14,11 @@ sha2 = { version = "0.10", default-features = false }
 hmac = "0.12"
 
 [package.metadata.ledger]
-name = "A-g8 Test Keys"
-curve = ["secp256k1"]
+name = "ZPQ Test Keys"
+# The app derives no keys from the device seed, so it asks for no curve and no path.
+curve = []
 flags = "0"
-path = ["44'/1'"]
+path = []
 nanosplus = { icon = "icons/crab_14x14.gif" }
 
 [profile.release]

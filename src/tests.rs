@@ -29,7 +29,7 @@ fn fixture_seeds(key_number: u32) -> Seeds {
 
 /// The numbered message the firmware signs.
 fn fixture_message(number: u32) -> Vec<u8> {
-    let mut message = b"keystone pq signature benchmark message."[..32].to_vec();
+    let mut message = b"ZPQ-SHA2-160 fixture message no.".to_vec();
     message.extend(number.to_be_bytes());
     message
 }

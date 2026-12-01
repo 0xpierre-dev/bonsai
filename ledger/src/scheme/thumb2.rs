@@ -1,21 +1,21 @@
-//! B-160 fixed-length F, using Lean's Thumb-2 SHA-256 compression function.
+//! The fixed-length hash F, using a Thumb-2 SHA-256 compression function in assembly.
 use core::arch::global_asm;
 
 // Supply ledger-app/src/crypto/sha256_thumb2.S from hardware-wallet-benchmark
-// 75209fc via B160_SHA256_ASM at build time.
+// 75209fc via ZPQ_SHA256_ASM at build time.
 global_asm!(
-    include_str!(env!("B160_SHA256_ASM")),
+    include_str!(env!("ZPQ_SHA256_ASM")),
     ".text",
     ".thumb_func",
-    ".global b160_sha256_k",
-    "b160_sha256_k:",
+    ".global zpq_sha256_k",
+    "zpq_sha256_k:",
     "adr.w r0, sha256_k",
     "bx lr",
     options(raw)
 );
 
 unsafe extern "C" {
-    fn b160_sha256_k() -> *const [u32; 65];
+    fn zpq_sha256_k() -> *const [u32; 65];
     fn sha256_compress_asm(state: *mut u32, block: *const u32, constants: *const u32);
 }
 
@@ -35,7 +35,7 @@ impl Seeded {
             0x5be0cd19,
         ];
         // The assembly returns its PC-relative, aligned 65-word constants table.
-        let constants = unsafe { *b160_sha256_k() };
+        let constants = unsafe { *zpq_sha256_k() };
         Self::compress(&mut state, &Block(prefix), &constants);
         Self { state, constants }
     }

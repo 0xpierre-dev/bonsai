@@ -36,14 +36,14 @@ def check(port):
     pk, top = fixture_top_tree(0)
 
     def setup():
-        if app.send(0x24, p1=19, p2=2, data=bytes(4)) != pk:
+        if app.send(0x24, data=bytes(4)) != pk:
             raise ValueError("unexpected fixture public key")
 
     setup()
     for ins in (0x03, 0x21, 0x29, 0x2b):
         expect_status(lambda: app.send(ins, data=b"x"), 0x6e03)
     number = 130
-    app.send(0x25, p2=7, data=number.to_bytes(4, "big"))
+    app.send(0x25, data=number.to_bytes(4, "big"))
     expect_status(lambda: app.send(0x21), 0x6985)
     expect_status(lambda: app.send(0x26, data=bytes(180)), 0x6a80)
     expect_status(lambda: app.send(0x21), 0x6985)
@@ -53,7 +53,7 @@ def check(port):
     for instruction in (0x29, 0x2a):
         app.accepted.clear()
         if sign(app, pk, top, cache, number) != expected:
-            raise ValueError("signature differs from the original hardware vector")
+            raise ValueError("signature differs from the reference vector")
         if app.accepted != [(instruction, 0), (instruction, 1)]:
             raise ValueError(f"unexpected cache commands: {app.accepted}")
     if len(cache) != 2:

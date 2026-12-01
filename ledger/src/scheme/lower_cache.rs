@@ -7,9 +7,9 @@ const MAX_LEAVES: usize = 1 << MAX_HEIGHT;
 impl Key {
     fn cache_tag(&self, secret: &[u8; 32], layer: u8, tree: u32, root: &Node) -> Hmac<Sha256> {
         let mut mac = Hmac::<Sha256>::new_from_slice(secret).unwrap();
-        mac.update(b"PQ-B160/mixed-SHA2/16x9/9677/w8/sum229/root/v1");
+        mac.update(b"ZPQ-SHA2-160/cache-root/v1");
         mac.update(&self.public_key());
-        mac.update(&[CACHE_LAYOUT_ID, layer]);
+        mac.update(&[layer]);
         mac.update(&tree.to_be_bytes());
         mac.update(root);
         mac
@@ -23,13 +23,12 @@ impl Stream {
         {
             return None;
         }
-        let heights = HEIGHTS;
-        let shift: u32 = heights[..usize::from(layer)]
+        let shift: u32 = HEIGHTS[..usize::from(layer)]
             .iter()
             .copied()
             .map(u32::from)
             .sum();
-        let height = heights[usize::from(layer)];
+        let height = HEIGHTS[usize::from(layer)];
         let index = self.address >> shift;
         let tree = index >> height;
         let leaf = index & ((1 << height) - 1);
