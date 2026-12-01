@@ -16,9 +16,23 @@ def expect_status(action, status):
     raise ValueError(f"expected the device to return {status:#06x}")
 
 
+class CacheCommands(App):
+    """Record accepted cache commands so a cache hit cannot be mistaken for a refill."""
+
+    def __init__(self, transport):
+        super().__init__(transport)
+        self.accepted = []
+
+    def send(self, ins, p1=0, p2=0, data=b""):
+        response = super().send(ins, p1, p2, data)
+        if ins in (0x29, 0x2a):
+            self.accepted.append((ins, p1))
+        return response
+
+
 def check(port):
     vectors = Path(__file__).resolve().parents[1] / "vectors"
-    app = App(SpeculosTransport("127.0.0.1", port, 240))
+    app = CacheCommands(SpeculosTransport("127.0.0.1", port, 240))
     pk, top = fixture_top_tree(0)
 
     def setup():
@@ -36,15 +50,21 @@ def check(port):
 
     expected = (vectors / "130.sig").read_bytes()
     cache = {}
-    for _ in range(2):
+    for instruction in (0x29, 0x2a):
+        app.accepted.clear()
         if sign(app, pk, top, cache, number) != expected:
             raise ValueError("signature differs from the original hardware vector")
+        if app.accepted != [(instruction, 0), (instruction, 1)]:
+            raise ValueError(f"unexpected cache commands: {app.accepted}")
     if len(cache) != 2:
         raise ValueError("expected both bottom trees in the cache")
     old_tags = {key: tag for key, (_, tag) in cache.items()}
     setup()
+    app.accepted.clear()
     if sign(app, pk, top, cache, number) != expected:
         raise ValueError("failed to recover after key setup")
+    if app.accepted != [(0x29, 0), (0x29, 1)]:
+        raise ValueError("expected a fresh fill for each stale certificate")
     if any(tag == old_tags[key] for key, (_, tag) in cache.items()):
         raise ValueError("stale authentication tag survived a new key setup")
     print("Vector 130 reproduced with empty and populated caches. Stale certificates rejected.")
