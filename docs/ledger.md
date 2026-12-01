@@ -1,6 +1,6 @@
-# Ledger Nano S Plus fixture signer
+# Ledger Nano S Plus research signer
 
-The app signs numbered benchmark messages using publicly reproducible seeds. It never derives a wallet key. A fresh device-generated key authenticates the companion cache at each key setup. All examples use fixture key number zero.
+The app signs numbered test messages with seeds that anyone can compute. It never derives a wallet key and asks the device for no curve or derivation path. All examples use test key number zero.
 
 From the repository root, with Docker running and network access to GitHub Container Registry, GitHub and crates.io:
 
@@ -8,7 +8,7 @@ From the repository root, with Docker running and network access to GitHub Conta
 ./ledger/build.sh
 ```
 
-The script builds the locked Rust crate with the pinned Ledger image and SDK. It fetches two assembly sources by revision, checks their SHA-256 digests, and checks the transformed SHA-512 input before compiling. Build inputs and firmware outputs live under `ledger/target/`. The ELF is `ledger/target/nanosplus/release/ag8-fixture`. Keep linked images local pending the upstream permissions described in [credits](credits.md).
+The script builds the locked Rust crate with the pinned Ledger image and SDK. It fetches two assembly sources by revision, checks their SHA-256 digests, and checks the transformed SHA-512 input before compiling. Build inputs and firmware outputs live under `ledger/target/`. The ELF is `ledger/target/nanosplus/release/zpq-fixture`. Keep linked images local until the permissions described in [credits](credits.md) are settled.
 
 To reproduce a signature, run the emulator in one terminal:
 
@@ -25,10 +25,26 @@ cmp ledger/target/reproduced-130.sig vectors/130.sig
 
 A successful comparison exits with status zero. The emulator listens on localhost port 9999. Set `APDU_PORT` on the emulator and pass `--port` to the host to choose another port. The host also supports `--usb` for an already-running research app through the optional `ledgercomm[hid]` package.
 
-## Companion protocol
+With the emulator running, `python3 host/check_emulator.py` exercises command ordering, cache hits, and recovery after a new key setup.
 
-All commands use class 0xE0. The host selects profile 19 and tree backend 2 (INS 0x24) with a four-byte big-endian key number. It checks the returned key against the fixture's independently calculated top tree. INS 0x25, P2=7 starts signing a four-byte big-endian message number. The app returns the selected top leaf. INS 0x26 supplies its sibling path, which the app checks against its own root. The host reads signature pieces with INS 0x21.
+## Protocol
 
-After each bottom-layer WOTS signature, the host may ask the app to compute the authentication path (INS 0x29) and fetch the corresponding public leaves (0x2B). It reconstructs that path before caching the leaves and the device's root authentication tag. On a hit within the same key setup, it sends the reconstructed path and tag (0x2A). The device checks the tag over the key, layout, layer, tree and recovered root before advancing. The host inserts the accepted path into the signature. If the app rejects a cached certificate, the host discards it and requests a fresh path once. It verifies the complete signature before writing it to a new file.
+All commands use class 0xE0 and short APDUs.
 
-With the emulator running, run `python3 host/check_emulator.py` to exercise stream ordering, cache hits, and recovery after key setup.
+| INS | Data | Purpose |
+| --- | --- | --- |
+| 0x24 | Key number, four bytes big-endian | Set up the key: build the top tree and return the public key |
+| 0x25 | Message number, four bytes big-endian | Start a signature and return the selected top-tree leaf |
+| 0x26 | Sibling path of that leaf (P1 = 1 when more follows) | The device checks the path against its own root before releasing anything |
+| 0x21 | None | Read the next piece of the signature; an empty reply ends it |
+| 0x29 | None (P1 = layer 0 or 1) | Compute this bottom tree's path and a tag over its root |
+| 0x2B | None (P1 = page) | Read the tree's public leaves, twelve per page |
+| 0x2A | Path and tag (P1 = layer) | Reuse a path the device certified earlier in this key setup |
+
+The device does not keep the top tree. It computes the root at setup and afterwards checks a path supplied by the host. For the two bottom layers the host may cache a tree's public leaves together with the device's tag over its root. The tag is an HMAC under a key the device draws at each setup, over the public key, layer, tree number and root. On a later signature in the same tree the host sends the path and tag back, and the device recomputes the root from its own leaf and checks the tag before it signs that root. A rejected tag makes the host drop the entry and ask for a fresh path. The host verifies the complete signature before writing it to a new file.
+
+## Limits of the research signer
+
+- **The host derives the top tree from the secret seed.** `host/sign_fixture.py` computes all 512 top leaves itself, which only works because the test seeds are public. A device holding a real key would have to hand those public leaves to the host at setup.
+- **The cache rarely helps.** A signature picks one of 2^22 bottom trees and one of 2^15 trees in the layer above, and tags expire at the next setup. In the 30 measured signatures no lookup hit.
+- It asks for no confirmation, does not wipe key material, and has no defence against fault injection. See the [security notes](security.md).
