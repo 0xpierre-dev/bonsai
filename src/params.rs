@@ -1,0 +1,57 @@
+//! Parameters of ZPQ-SHA2-160. Every size below follows from these.
+
+/// Bytes in a tree node, a secret value and each half of the public key.
+pub const N: usize = 20;
+
+/// Number of FORS trees opened by one signature.
+pub const FORS_TREES: usize = 16;
+/// Height of each FORS tree.
+pub const FORS_HEIGHT: usize = 9;
+/// Message-digest bits that must be zero. The signer searches for a randomizer that meets this.
+pub const GRIND_BITS: usize = 8;
+
+/// Height of each hypertree layer, bottom layer first.
+pub const HEIGHTS: [usize; 4] = [7, 7, 6, 9];
+/// Height of the whole hypertree: a signature selects one of `2^29` FORS keys.
+pub const TOTAL_HEIGHT: usize = 29;
+
+/// Bits per one-time-signature digit. Chains have `2^3 - 1 = 7` steps.
+pub const WOTS_DIGIT_BITS: usize = 3;
+/// Largest digit, and the number of hash steps in a full chain.
+pub const WOTS_MAX_DIGIT: u32 = (1 << WOTS_DIGIT_BITS) - 1;
+/// Chains that carry the signed node: `ceil(160 / 3)`.
+pub const WOTS_MESSAGE_CHAINS: usize = (8 * N).div_ceil(WOTS_DIGIT_BITS);
+/// Chains that carry the checksum, which is at most `54 * 7 = 378 < 8^3`.
+pub const WOTS_CHECKSUM_CHAINS: usize = 3;
+/// Chains in a one-time signature.
+pub const WOTS_CHAINS: usize = WOTS_MESSAGE_CHAINS + WOTS_CHECKSUM_CHAINS;
+/// Bytes of one one-time signature.
+pub const WOTS_BYTES: usize = WOTS_CHAINS * N;
+
+/// Bytes of one FORS proof: a secret and its sibling path.
+pub const FORS_PROOF_BYTES: usize = (1 + FORS_HEIGHT) * N;
+
+/// Bytes of a public key: the public seed followed by the hypertree root.
+pub const PUBLIC_KEY_BYTES: usize = 2 * N;
+/// Bytes of a signature.
+pub const SIGNATURE_BYTES: usize =
+    N + FORS_TREES * FORS_PROOF_BYTES + HEIGHTS.len() * WOTS_BYTES + TOTAL_HEIGHT * N;
+
+/// Label hashed with every message. It separates this scheme from any other use of the key.
+pub(crate) const MESSAGE_LABEL: &[u8] = b"ZPQ-SHA2-160/FORS/v1";
+
+const _: () = {
+    let mut total = 0;
+    let mut layer = 0;
+    while layer < HEIGHTS.len() {
+        total += HEIGHTS[layer];
+        layer += 1;
+    }
+    assert!(total == TOTAL_HEIGHT);
+    assert!(WOTS_MESSAGE_CHAINS == 54);
+    let largest_checksum = WOTS_MESSAGE_CHAINS * WOTS_MAX_DIGIT as usize;
+    assert!(largest_checksum < 1 << (WOTS_CHECKSUM_CHAINS * WOTS_DIGIT_BITS));
+    assert!(SIGNATURE_BYTES == 8360);
+    // The message digest is one SHA-512 output.
+    assert!(FORS_TREES * FORS_HEIGHT + GRIND_BITS + TOTAL_HEIGHT <= 512);
+};

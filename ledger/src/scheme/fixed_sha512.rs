@@ -1,11 +1,11 @@
-//! Fixed-length B-160 benchmark messages using pqm4's integer SHA-512 compressor.
-//! B160_SHA512_ASM is the common/crypto_hashblocks_sha512_inner32.s source from
+//! SHA-512 over the fixed-length inputs of the fixture, using pqm4's integer compressor.
+//! ZPQ_SHA512_ASM is the common/crypto_hashblocks_sha512_inner32.s source from
 //! mupq/pqm4 at 0dd10ee5c4572bcf3abb80f46b997edc3055d48c. Strip the full-line
 //! qhasm comments and the .arch/.fpu directives for LLVM's integrated assembler.
 //! The integer instructions and labels are unchanged.
 use super::*;
 
-core::arch::global_asm!(include_str!(env!("B160_SHA512_ASM")), options(raw));
+core::arch::global_asm!(include_str!(env!("ZPQ_SHA512_ASM")), options(raw));
 
 unsafe extern "C" {
     fn crypto_hashblocks_sha512_m4nofpu_inner(
@@ -21,6 +21,7 @@ unsafe extern "C" {
 struct Aligned<const L: usize>([u8; L]);
 
 type State = Aligned<64>;
+type Block = Aligned<128>;
 
 fn initial() -> State {
     let words: [u64; 8] = [
@@ -40,35 +41,33 @@ fn initial() -> State {
     state
 }
 
-fn compress<const L: usize>(mut state: State, input: &Aligned<L>) -> State {
-    const {
-        assert!(L == 128 || L == 256);
-    }
+fn compress(mut state: State, input: &Block) -> State {
     // The pqm4 ABI accepts an aligned 64-byte big-endian state and whole blocks.
     unsafe {
         crypto_hashblocks_sha512_m4nofpu_inner(
             state.0.as_mut_ptr(),
             input.0.as_ptr(),
-            L as u32,
+            input.0.len() as u32,
             CONSTANTS.as_ptr(),
         );
     }
     state
 }
 
-fn padded<const L: usize>(length: usize, prior: usize) -> Aligned<L> {
-    assert!(length + 17 <= L);
-    let mut block = Aligned([0; L]);
+/// A final block holding `length` input bytes after `prior` earlier ones, with its padding.
+fn padded(length: usize, prior: usize) -> Block {
+    assert!(length + 17 <= 128);
+    let mut block = Aligned([0; 128]);
     block.0[length] = 0x80;
-    block.0[L - 8..].copy_from_slice(&(((prior + length) as u64) * 8).to_be_bytes());
+    block.0[120..].copy_from_slice(&(((prior + length) as u64) * 8).to_be_bytes());
     block
 }
 
 pub(super) struct HmacBlocks {
     inner: State,
     outer: State,
-    counter: Aligned<128>,
-    digest: Aligned<128>,
+    counter: Block,
+    digest: Block,
 }
 
 impl HmacBlocks {
@@ -79,10 +78,10 @@ impl HmacBlocks {
             ipad.0[i] ^= byte;
             opad.0[i] ^= byte;
         }
-        let offset = N + FORS_DOMAIN.len();
+        let offset = N + MESSAGE_LABEL.len();
         let mut counter = padded(offset + 36 + 4, 128);
         counter.0[..N].copy_from_slice(key.pk_seed.as_ref());
-        counter.0[N..offset].copy_from_slice(FORS_DOMAIN);
+        counter.0[N..offset].copy_from_slice(MESSAGE_LABEL);
         counter.0[offset..offset + 36].copy_from_slice(msg);
         Self {
             inner: compress(initial(), &ipad),
@@ -93,7 +92,7 @@ impl HmacBlocks {
     }
 
     pub(super) fn candidate(&mut self, value: [u8; 4]) -> Node {
-        let offset = N + FORS_DOMAIN.len() + 36;
+        let offset = N + MESSAGE_LABEL.len() + 36;
         self.counter.0[offset..offset + 4].copy_from_slice(&value);
         self.digest.0[..64].copy_from_slice(&compress(self.inner.clone(), &self.counter).0);
         Array(
@@ -104,51 +103,44 @@ impl HmacBlocks {
     }
 }
 
+/// The message hash. Its first block holds the whole 116-byte input and the padding
+/// marker; the second holds only zeros and the length, so its schedule is a constant.
 pub(super) struct PublicBlocks {
-    message: Aligned<256>,
-    preexpanded: bool,
-    mgf: Aligned<128>,
+    message: Block,
+    mgf: Block,
 }
 
+/// Bytes hashed by the inner message hash: randomizer, public key, label, message.
+const PUBLIC_BYTES: usize = 3 * N + MESSAGE_LABEL.len() + 36;
+
 impl PublicBlocks {
-    pub(super) fn new(key: &Key, msg: &[u8; 36], preexpanded: bool) -> Self {
-        let offset = 3 * N + FORS_DOMAIN.len();
-        let mut message = padded(offset + 36, 0);
+    pub(super) fn new(key: &Key, msg: &[u8; 36]) -> Self {
+        let offset = 3 * N + MESSAGE_LABEL.len();
+        let mut message = Aligned([0; 128]);
         message.0[N..2 * N].copy_from_slice(key.pk_seed.as_ref());
         message.0[2 * N..3 * N].copy_from_slice(&key.root);
-        message.0[3 * N..offset].copy_from_slice(FORS_DOMAIN);
-        message.0[offset..offset + 36].copy_from_slice(msg);
+        message.0[3 * N..offset].copy_from_slice(MESSAGE_LABEL);
+        message.0[offset..PUBLIC_BYTES].copy_from_slice(msg);
+        message.0[PUBLIC_BYTES] = 0x80;
         let mut mgf = padded(2 * N + 64 + 4, 0);
         mgf.0[N..2 * N].copy_from_slice(key.pk_seed.as_ref());
-        Self {
-            message,
-            mgf,
-            preexpanded,
-        }
+        Self { message, mgf }
     }
 
     pub(super) fn digest(&mut self, r: &Node) -> [u8; 31] {
         self.message.0[..N].copy_from_slice(r);
         self.mgf.0[..N].copy_from_slice(r);
-        let digest = if self.preexpanded {
-            // The second block holds only zeros and the message length. Its 80
-            // schedule words plus round constants can be computed at compile time.
-            let mut first = Aligned([0; 128]);
-            first.0.copy_from_slice(&self.message.0[..128]);
-            finish_constant_block(compress(initial(), &first))
-        } else {
-            compress(initial(), &self.message)
-        };
-        self.mgf.0[2 * N..2 * N + 64].copy_from_slice(&digest.0);
+        let inner = finish_constant_block(compress(initial(), &self.message));
+        self.mgf.0[2 * N..2 * N + 64].copy_from_slice(&inner.0);
         compress(initial(), &self.mgf).0[..31].try_into().unwrap()
     }
 }
 
 const fn public_final_schedule() -> [u64; 80] {
     let mut words = [0u64; 80];
-    let bytes = 3 * N + FORS_DOMAIN.len() + 36;
-    assert!(bytes >= 112 && bytes < 128);
-    words[15] = (bytes * 8) as u64;
+    // The input and its padding marker fill the first block; the length does not fit.
+    assert!(PUBLIC_BYTES >= 112 && PUBLIC_BYTES < 128);
+    words[15] = (PUBLIC_BYTES * 8) as u64;
     let mut i = 16;
     while i < 80 {
         let x = words[i - 15];
@@ -214,7 +206,7 @@ impl ParentHash {
     }
 
     pub(crate) fn hash(&self, address: &[u8], left: &[u8], right: &[u8]) -> [u8; N] {
-        let mut block = padded::<128>(22 + 2 * N, 128);
+        let mut block = padded(22 + 2 * N, 128);
         block.0[..22].copy_from_slice(address);
         block.0[22..22 + N].copy_from_slice(left);
         block.0[22 + N..22 + 2 * N].copy_from_slice(right);

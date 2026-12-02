@@ -1,9 +1,17 @@
-# Measurements and public fixtures
+# Measurements and vectors
 
-The measured A-g8 build used a physical Ledger Nano S Plus. Key setup took **21.14 s**. Over 30 messages numbered 130 through 159, signing averaged **19.08 s** with a nearest-rank 90th percentile of **19.68 s**. The measured host assembled and verified signatures, with a fresh companion cache at the start of the run. The signing timer covers the device exchanges and companion work through the final drain, immediately before independent verification.
+## What was measured, and on which scheme
 
-The ten checked-in signatures are the original hardware outputs for numbers 130 through 139. Their SHA-256 values in `vectors/SHA256SUMS` match the corresponding rows of the [30-message timing log](hardware-timings.csv). For each message the 36 signed bytes are the first 32 bytes of the ASCII string `keystone pq signature benchmark message.`, followed by the four-byte big-endian number. These bytes are stored in the .msg files. The FORS domain is added by the scheme.
+**ZPQ-SHA2-160 as specified here has not run on a physical device.** The timings below were taken on its predecessor, which differed in one way: one-time signatures used a counter search and a fixed digit sum over 54 chains where ZPQ-SHA2-160 uses 57 chains with a checksum. Its signatures were 8,136 bytes.
 
-The Rust and independent Python verifiers were checked against all ten hardware outputs. The extracted firmware was built for Nano S Plus and run in Speculos. Its signature for message 130 matched the saved hardware output byte for byte. The timings above belong to the original hardware build. The extracted firmware has not been timed or requalified on a physical device.
+That predecessor was measured on a physical Ledger Nano S Plus. Key setup took **21.14 s**. Over 30 messages numbered 130 through 159, signing averaged **19.08 s** with a nearest-rank 90th percentile of **19.68 s** and a slowest signature of 20.05 s. The host assembled and verified signatures, with an empty companion cache at the start of the run, and none of its 60 cache lookups hit. The signing timer covers the device exchanges and companion work through the final read, just before independent verification. The [timing log](hardware-timings.csv) has one row per message. Its digest column refers to the predecessor's signatures, which are in this repository's history at commit `0c02ff2`.
 
-The [parameter study](https://pq-transparent.valargroup.dev/) discusses classical FORS reuse. A whole-scheme security argument, including quantum security, remains open.
+ZPQ-SHA2-160 hashes three more chains per one-time key, about 6% more work in every hypertree tree, and no longer searches counters. Key setup is now also split into 43 reads of top-tree leaves in place of one long command. Expect setup and signing to be somewhat slower than the figures above until the device is measured again. Thirty signatures also give only a rough 90th percentile.
+
+## Vectors
+
+The files under `vectors/` come from the reference signer in `src/sign.rs`. The firmware in `ledger/`, built for the Nano S Plus and run in the Speculos emulator, produced the same ten signatures byte for byte.
+
+The link back to real hardware is in the history: at commit `bc2ab11` the same reference signer, then implementing the predecessor, reproduced all ten signatures that the physical device had produced.
+
+The ten messages are 36 bytes: the ASCII string `ZPQ-SHA2-160 fixture message no.` followed by the message number as four big-endian bytes. The key comes from public test seeds, so anyone can sign with it.

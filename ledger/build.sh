@@ -12,6 +12,6 @@ docker run --rm -v "$PWD:/app" -w /app "$image" bash -euo pipefail -c '
     echo "3613b62e54bf4ab77a9f5f50f21afb4ceca39065311b90e678798312e946acfe  sha512.s" | sha256sum -c -
     sed -E "/^[[:space:]]*(#|@|$|\\.arch|\\.fpu)/d" sha512.s > integer-thumb.s
     echo "b01528e2a116b7eca4bbe20b279dd217aec5f4d858cb7f60bd4c47cbd82247fc  integer-thumb.s" | sha256sum -c -
-    export B160_SHA256_ASM="$PWD/sha256.S" B160_SHA512_ASM="$PWD/integer-thumb.s"
+    export ZPQ_SHA256_ASM="$PWD/sha256.S" ZPQ_SHA512_ASM="$PWD/integer-thumb.s"
     cd /app
     cargo ledger build nanosplus -- --locked --ignore-rust-version'

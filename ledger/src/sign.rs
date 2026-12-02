@@ -1,10 +1,13 @@
 //! Stream a public test signature over short APDUs.
 use crate::{
     fixture,
-    scheme::{Key, Stream, MAX_PIECE_BYTES, N},
+    scheme::{Key, KeySetup, Stream, MAX_PIECE_BYTES, N},
 };
 pub const CHUNK_BYTES: usize = 255;
+/// Public leaves per reply, for the top tree at setup and for cached bottom trees.
+pub const LEAF_PAGE_BYTES: usize = 12 * N;
 pub struct Signer {
+    setup: Option<KeySetup>,
     session: Option<(Key, Option<Stream>)>,
     cache_secret: [u8; 32],
     public_leaves: [u8; 128 * N],
@@ -17,6 +20,7 @@ pub struct Signer {
 impl Signer {
     pub const fn new() -> Self {
         Signer {
+            setup: None,
             session: None,
             cache_secret: [0; 32],
             public_leaves: [0; 128 * N],
@@ -43,19 +47,35 @@ impl Signer {
         Some(len)
     }
 
-    pub fn keygen(&mut self, iteration: u32) -> [u8; 2 * N] {
+    /// Drops the current key and any signature in progress, and starts setting up a new key.
+    pub fn begin_setup(&mut self, iteration: u32) {
         ledger_device_sdk::random::rand_bytes(&mut self.cache_secret);
         self.sent = 0;
         self.piece_len = 0;
         self.public_leaves_len = 0;
-        let key = Key::new(
+        self.session = None;
+        self.setup = Some(KeySetup::new(
             fixture::seed(5, iteration),
             fixture::seed(6, iteration),
             fixture::seed(7, iteration),
-        );
-        let pk = key.public_key();
-        self.session = Some((key, None));
-        pk
+        ));
+    }
+
+    /// Writes the next page of the top tree's public leaves and returns its length. The page
+    /// that holds the last leaf completes the key. `None` when no setup is in progress.
+    pub fn top_leaf_page(&mut self, out: &mut [u8; LEAF_PAGE_BYTES]) -> Option<usize> {
+        let setup = self.setup.as_mut()?;
+        let len = setup.next_leaves(out);
+        if setup.is_complete() {
+            let key = self.setup.take().and_then(KeySetup::finish);
+            self.session = key.map(|key| (key, None));
+        }
+        Some(len)
+    }
+
+    /// The public key, once its setup is complete.
+    pub fn public_key(&self) -> Option<[u8; 2 * N]> {
+        self.session.as_ref().map(|(key, _)| key.public_key())
     }
 
     pub fn start(&mut self, iteration: u32) -> Option<u16> {
@@ -95,11 +115,11 @@ impl Signer {
     }
     pub fn public_leaf_page(&self, page: u8) -> Option<&[u8]> {
         self.public_leaves[..self.public_leaves_len]
-            .chunks(12 * N)
+            .chunks(LEAF_PAGE_BYTES)
             .nth(usize::from(page))
     }
 
-    pub fn balanced_path(&mut self, path: &[u8], more: bool) -> bool {
+    pub fn top_path(&mut self, path: &[u8], more: bool) -> bool {
         match &mut self.session {
             Some((key, Some(stream))) => stream.accept_top_path(key, path, more),
             _ => false,

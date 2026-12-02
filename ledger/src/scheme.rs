@@ -1,9 +1,9 @@
-//! A-g8 streaming signature generation for the public Ledger fixture.
+//! ZPQ-SHA2-160 streaming signature generation for the public Ledger fixture.
 use crate::address::{Address, ForsTree, WotsHash};
 use hmac::{Hmac, Mac};
 use hybrid_array::{Array, ArraySize};
 use sha2::{Digest, Sha256, Sha512};
-use typenum::{Unsigned, U16, U20, U3, U54};
+use typenum::{U16, U20, U57};
 mod fixed_sha512;
 mod lower_cache;
 mod thumb2;
@@ -14,33 +14,32 @@ const TOTAL_HEIGHT: u32 = 29;
 const GRIND_BITS: usize = 8;
 const FORS_TREES: usize = 16;
 const FORS_HEIGHT: u32 = 9;
-const TOP_PATH_BYTES: usize = 9 * N;
-const WOTS_BYTES: usize = 4 + 54 * N;
+const TOP_HEIGHT: usize = HEIGHTS[HEIGHTS.len() - 1] as usize;
+const TOP_LEAVES: u32 = 1 << TOP_HEIGHT;
+const TOP_PATH_BYTES: usize = TOP_HEIGHT * N;
+/// 54 base-8 digits of the signed node, then three checksum digits.
+const WOTS_MESSAGE_CHAINS: usize = 54;
+const WOTS_CHAINS: usize = 57;
+const WOTS_STEPS: u32 = 7;
+const WOTS_BYTES: usize = WOTS_CHAINS * N;
 pub const MAX_PIECE_BYTES: usize = WOTS_BYTES;
-// The measured signer includes this internal layout byte in its cache authenticator.
-const CACHE_LAYOUT_ID: u8 = 15;
-const WOTS_DOMAIN: &[u8] = b"M-Balanced/WOTS+C/v1";
-const FORS_DOMAIN: &[u8] = b"M-Balanced/FORS+C/v1";
-// Algorithm 3
-pub fn base_2b<OutLen: ArraySize, B: Unsigned>(x: &[u8]) -> Array<u16, OutLen> {
-    debug_assert!(x.len() >= (OutLen::USIZE * B::USIZE + 7) / 8);
-    debug_assert!(B::USIZE <= 16);
+const MESSAGE_LABEL: &[u8] = b"ZPQ-SHA2-160/FORS/v1";
 
-    let mut bits = 0usize;
-    let mut i = 0;
-    let mut total = 0usize;
-
-    Array::<u16, OutLen>::from_fn(|_: usize| {
-        while bits < B::USIZE {
-            total = (total << 8) + x[i] as usize;
-            bits += 8;
-            i += 1;
-        }
-        bits -= B::USIZE;
-        let out = (total >> bits) & ((1 << B::U8) - 1);
-        total &= (1 << bits) - 1; // Deviation from spec pseudocode - clear used component to prevent usize overflow
-        out.try_into().expect("B is less than 16")
-    })
+/// The digit of every chain for a signed node, as in FIPS 205 with base-8 digits.
+fn wots_digits(message: &Node) -> [u32; WOTS_CHAINS] {
+    // 160 bits do not fill 54 three-bit digits: the last digit ends in two zero bits.
+    let mut padded = [0; N + 1];
+    padded[..N].copy_from_slice(message);
+    let mut digits = [0; WOTS_CHAINS];
+    let mut checksum = 0;
+    for chain in 0..WOTS_MESSAGE_CHAINS {
+        digits[chain] = bits(&padded, 3 * chain, 3);
+        checksum += WOTS_STEPS - digits[chain];
+    }
+    for place in 0..WOTS_CHAINS - WOTS_MESSAGE_CHAINS {
+        digits[WOTS_CHAINS - 1 - place] = (checksum >> (3 * place)) & WOTS_STEPS;
+    }
+    digits
 }
 
 struct TreeHash {
@@ -75,7 +74,7 @@ impl TreeHash {
         Array(state.finalize()[..N].try_into().unwrap())
     }
     fn wots_chain(&self, x: &Node, i: u32, s: u32, adrs: &crate::address::WotsHash) -> Node {
-        debug_assert!(i + s < 8, "Invalid wots_chain index");
+        debug_assert!(i + s <= WOTS_STEPS, "Invalid wots_chain index");
 
         let mut tmp = x.clone();
         let mut adrs = adrs.clone();
@@ -110,7 +109,8 @@ impl TreeHash {
         }
     }
 }
-/// Experimental signer state bound to a seed and its computed public root.
+/// Experimental signer state bound to a seed and its computed public root. Only
+/// [`KeySetup::finish`] makes one, so a key always has its root.
 pub struct Key {
     sk_seed: Node,
     sk_prf: Node,
@@ -132,20 +132,84 @@ pub struct Stream {
     piece: usize,
 }
 
-impl Key {
-    /// Builds the top tree and binds the supplied test seeds to its root.
+/// A key whose top tree is still being computed.
+///
+/// The device does not keep the top tree, and the host needs its public leaves to supply the
+/// sibling path of whichever leaf a signature selects. So the leaves leave the device as they
+/// are made, and only the nodes needed to reach the root stay behind.
+pub struct KeySetup {
+    key: Key,
+    /// By height, the root of a finished subtree that still waits for its right sibling.
+    waiting: [Node; TOP_HEIGHT],
+    next_leaf: u32,
+}
+
+impl KeySetup {
     pub fn new(sk_seed: [u8; N], sk_prf: [u8; N], pk_seed: [u8; N]) -> Self {
-        let mut key = Self {
-            sk_seed: Array(sk_seed),
-            sk_prf: Array(sk_prf),
-            pk_seed: Array(pk_seed),
-            root: Node::default(),
-            hash: TreeHash::new(&pk_seed),
-        };
-        key.root = key.xmss_node(&tree_address(key.top_layer(), 0), key.top_height(), 0);
-        key
+        Self {
+            key: Key {
+                sk_seed: Array(sk_seed),
+                sk_prf: Array(sk_prf),
+                pk_seed: Array(pk_seed),
+                root: Node::default(),
+                hash: TreeHash::new(&pk_seed),
+            },
+            waiting: Default::default(),
+            next_leaf: 0,
+        }
     }
 
+    /// Computes the next top-tree leaves in order, as many as fit in `out`, and returns the
+    /// number of bytes written. Zero means every leaf has been produced.
+    pub fn next_leaves(&mut self, out: &mut [u8]) -> usize {
+        let address = tree_address(self.key.top_layer(), 0);
+        let mut written = 0;
+        for slot in out.chunks_exact_mut(N) {
+            if self.next_leaf == TOP_LEAVES {
+                break;
+            }
+            let mut leaf_address = address.clone();
+            leaf_address.key_pair_adrs.set(self.next_leaf);
+            let mut node = self.key.wots_public_key(&leaf_address);
+            slot.copy_from_slice(&node);
+            written += N;
+
+            // A leaf with an odd index completes a subtree: join it with the subtree waiting
+            // on its left, and repeat one level up for as long as the result is a right child.
+            let mut index = self.next_leaf;
+            let mut height = 0;
+            while index & 1 == 1 {
+                index >>= 1;
+                node = self.key.parent(
+                    &address,
+                    height as u32 + 1,
+                    index,
+                    &self.waiting[height],
+                    &node,
+                );
+                height += 1;
+            }
+            match self.waiting.get_mut(height) {
+                Some(waiting) => *waiting = node,
+                // Only the last leaf climbs past every waiting subtree, to the root.
+                None => self.key.root = node,
+            }
+            self.next_leaf += 1;
+        }
+        written
+    }
+
+    pub fn is_complete(&self) -> bool {
+        self.next_leaf == TOP_LEAVES
+    }
+
+    /// The key, once every leaf has been produced.
+    pub fn finish(self) -> Option<Key> {
+        self.is_complete().then_some(self.key)
+    }
+}
+
+impl Key {
     /// Encodes the public seed followed by the top tree root.
     pub fn public_key(&self) -> [u8; 2 * N] {
         let mut output = [0; 2 * N];
@@ -154,30 +218,20 @@ impl Key {
         output
     }
 
+    /// Searches randomizers from counter zero for a digest with its grinding bits clear.
     pub fn start(&self, message: &[u8; 36]) -> Option<Stream> {
         let mut hmac = fixed_sha512::HmacBlocks::new(self, message);
-        let mut hash = fixed_sha512::PublicBlocks::new(self, message, true);
-        self.search_with_hashes(|counter| hmac.candidate(counter), |r| hash.digest(r))
-    }
-
-    fn search_with_hashes(
-        &self,
-        mut make_randomizer: impl FnMut([u8; 4]) -> Node,
-        mut hash: impl FnMut(&Node) -> [u8; 31],
-    ) -> Option<Stream> {
+        let mut hash = fixed_sha512::PublicBlocks::new(self, message);
         let fors_bits = FORS_TREES * FORS_HEIGHT as usize;
-        let grind_bits = GRIND_BITS;
-        let height = TOTAL_HEIGHT as usize;
         for counter in 0..=u32::MAX {
-            let randomizer = make_randomizer(counter.to_be_bytes());
-            let digest = hash(&randomizer);
-            if bits(&digest, fors_bits, grind_bits) != 0 {
+            let randomizer = hmac.candidate(counter.to_be_bytes());
+            let digest = hash.digest(&randomizer);
+            if bits(&digest, fors_bits, GRIND_BITS) != 0 {
                 continue;
             }
-            let address = bits(&digest, fors_bits + grind_bits, height);
             return Some(Stream {
                 randomizer,
-                address,
+                address: bits(&digest, fors_bits + GRIND_BITS, TOTAL_HEIGHT as usize),
                 digest,
                 roots: Array::default(),
                 message: Node::default(),
@@ -201,58 +255,32 @@ impl Key {
     fn wots_public_key(&self, address: &WotsHash) -> Node {
         let mut chain_address = address.clone();
         let mut seed_address = address.prf_adrs();
-        let endpoints = Array::<Node, U54>::from_fn(|chain| {
+        let endpoints = Array::<Node, U57>::from_fn(|chain| {
             let index = chain as u32;
             chain_address.chain_adrs.set(index);
             seed_address.chain_adrs.set(index);
             let seed = self.hash.prf_sk(&self.sk_seed, &seed_address);
-            self.hash.wots_chain(&seed, 0, 7, &chain_address)
+            self.hash.wots_chain(&seed, 0, WOTS_STEPS, &chain_address)
         });
         self.hash.t(&address.pk_adrs(), &endpoints)
     }
 
-    fn wots_sign(&self, address: &WotsHash, message: &Node, out: &mut [u8]) -> Option<Node> {
-        let check = |counter, digest: &[u8]| {
-            // Right-pad the 160-bit digest for the final base-8 digit.
-            let mut padded = [0; N + 1];
-            padded[..N].copy_from_slice(&digest[..N]);
-            let digits = base_2b::<U54, U3>(&padded);
-            (digits.iter().sum::<u16>() == 229).then_some((counter, digits))
-        };
-        let compressed = address.compressed();
-        let input: [&[u8]; 4] = [
-            WOTS_DOMAIN,
-            self.pk_seed.as_slice(),
-            &compressed,
-            message.as_slice(),
-        ];
-        let mut prefix = Sha256::new();
-        for part in input {
-            prefix.update(part);
-        }
-        let (counter, digits) = (0..=u32::MAX).find_map(|counter| {
-            let mut hash = prefix.clone();
-            hash.update(counter.to_be_bytes());
-            check(counter, &hash.finalize())
-        })?;
-
-        out[..4].copy_from_slice(&counter.to_be_bytes());
+    /// Writes the one-time signature of `message` and returns the key's public leaf.
+    fn wots_sign(&self, address: &WotsHash, message: &Node, out: &mut [u8]) -> Node {
+        let digits = wots_digits(message);
         let mut chain_address = address.clone();
         let mut seed_address = address.prf_adrs();
-        let last_step = 7;
-        let endpoints = Array::<Node, U54>::from_fn(|chain| {
-            let index = chain;
-            chain_address.chain_adrs.set(index as u32);
-            seed_address.chain_adrs.set(index as u32);
+        let endpoints = Array::<Node, U57>::from_fn(|chain| {
+            chain_address.chain_adrs.set(chain as u32);
+            seed_address.chain_adrs.set(chain as u32);
             let seed = self.hash.prf_sk(&self.sk_seed, &seed_address);
-            let steps = u32::from(digits[index]);
+            let steps = digits[chain];
             let value = self.hash.wots_chain(&seed, 0, steps, &chain_address);
-            let offset = 4 + chain * N;
-            out[offset..offset + N].copy_from_slice(&value);
+            out[chain * N..(chain + 1) * N].copy_from_slice(&value);
             self.hash
-                .wots_chain(&value, steps, last_step - steps, &chain_address)
+                .wots_chain(&value, steps, WOTS_STEPS - steps, &chain_address)
         });
-        Some(self.hash.t(&address.pk_adrs(), &endpoints))
+        self.hash.t(&address.pk_adrs(), &endpoints)
     }
 
     fn xmss_node(&self, address: &WotsHash, height: u32, index: u32) -> Node {
@@ -348,15 +376,14 @@ impl Stream {
         if self.piece == 1 + FORS_TREES + 2 * HEIGHTS.len() {
             return Some(0);
         }
-        let fors_trees = FORS_TREES;
         let size = if self.piece == 0 {
             out[..N].copy_from_slice(&self.randomizer);
             N
-        } else if self.piece <= fors_trees {
+        } else if self.piece <= FORS_TREES {
             self.fors_piece(key, self.piece - 1, out);
             (FORS_HEIGHT as usize + 1) * N
         } else {
-            self.xmss_piece(key, self.piece - fors_trees - 1, out)?
+            self.xmss_piece(key, self.piece - FORS_TREES - 1, out)?
         };
         self.piece += 1;
         Some(size)
@@ -369,6 +396,7 @@ impl Stream {
             tree * fors_height as usize,
             fors_height as usize,
         );
+        // FORS nodes are numbered across all sixteen trees.
         let absolute = ((tree as u32) << fors_height) + leaf;
         let bottom_height = HEIGHTS[0];
         let tree_index = self.address >> bottom_height;
@@ -401,23 +429,21 @@ impl Stream {
     }
 
     fn xmss_piece(&mut self, key: &Key, layer: usize, out: &mut [u8]) -> Option<usize> {
-        // Stream the Winternitz values and authentication nodes in separate responses.
+        // Stream the one-time signature and the sibling path in separate responses.
         let path_piece = layer % 2 == 1;
         let layer = layer / 2;
-        let heights = HEIGHTS;
-        let height = u32::from(*heights.get(layer)?);
-        let shift: u32 = heights[..layer].iter().copied().map(u32::from).sum();
+        let height = u32::from(*HEIGHTS.get(layer)?);
+        let shift: u32 = HEIGHTS[..layer].iter().copied().map(u32::from).sum();
         let index = self.address >> shift;
         let leaf = index & ((1 << height) - 1);
         let mut address = tree_address(layer as u32, index >> height);
         address.key_pair_adrs.set(leaf);
-        let split = WOTS_BYTES;
         if !path_piece {
-            self.message = key.wots_sign(&address, &self.message, &mut out[..split])?;
-            return Some(split);
+            self.message = key.wots_sign(&address, &self.message, &mut out[..WOTS_BYTES]);
+            return Some(WOTS_BYTES);
         }
         let mut node = self.message.clone();
-        if layer + 1 == heights.len() {
+        if layer + 1 == HEIGHTS.len() {
             let bytes = height as usize * N;
             out[..bytes].copy_from_slice(&self.top_path[..bytes]);
         } else {
