@@ -3,7 +3,7 @@ use crate::address::{Address, ForsTree, WotsHash};
 use hmac::{Hmac, Mac};
 use hybrid_array::{Array, ArraySize};
 use sha2::{Digest, Sha256, Sha512};
-use typenum::{U16, U20, U57};
+use typenum::{U16, U20, U54};
 mod fixed_sha512;
 mod lower_cache;
 mod thumb2;
@@ -17,29 +17,30 @@ const FORS_HEIGHT: u32 = 9;
 const TOP_HEIGHT: usize = HEIGHTS[HEIGHTS.len() - 1] as usize;
 const TOP_LEAVES: u32 = 1 << TOP_HEIGHT;
 const TOP_PATH_BYTES: usize = TOP_HEIGHT * N;
-/// 54 base-8 digits of the signed node, then three checksum digits.
-const WOTS_MESSAGE_CHAINS: usize = 54;
-const WOTS_CHAINS: usize = 57;
+/// 54 base-8 digits and no checksum chains: the digits must add up to a fixed sum.
+const WOTS_CHAINS: usize = 54;
 const WOTS_STEPS: u32 = 7;
-const WOTS_BYTES: usize = WOTS_CHAINS * N;
+const WOTS_DIGIT_SUM: u32 = 229;
+const WOTS_COUNTER_BYTES: usize = 4;
+const WOTS_BYTES: usize = WOTS_COUNTER_BYTES + WOTS_CHAINS * N;
 pub const MAX_PIECE_BYTES: usize = WOTS_BYTES;
 const MESSAGE_LABEL: &[u8] = b"ZPQ-SHA2-160/FORS/v1";
+const WOTS_LABEL: &[u8] = b"ZPQ-SHA2-160/WOTS/v1";
 
-/// The digit of every chain for a signed node, as in FIPS 205 with base-8 digits.
-fn wots_digits(message: &Node) -> [u32; WOTS_CHAINS] {
-    // 160 bits do not fill 54 three-bit digits: the last digit ends in two zero bits.
-    let mut padded = [0; N + 1];
-    padded[..N].copy_from_slice(message);
-    let mut digits = [0; WOTS_CHAINS];
-    let mut checksum = 0;
-    for chain in 0..WOTS_MESSAGE_CHAINS {
-        digits[chain] = bits(&padded, 3 * chain, 3);
-        checksum += WOTS_STEPS - digits[chain];
-    }
-    for place in 0..WOTS_CHAINS - WOTS_MESSAGE_CHAINS {
-        digits[WOTS_CHAINS - 1 - place] = (checksum >> (3 * place)) & WOTS_STEPS;
-    }
-    digits
+/// The digit of every chain, read from the first 160 bits of a digit hash.
+fn wots_digits(digest: &[u8]) -> [u32; WOTS_CHAINS] {
+    let mut bytes = digest[..N].iter();
+    let mut buffer = 0u32;
+    let mut held = 0;
+    core::array::from_fn(|_| {
+        if held < 3 {
+            // 160 bits do not fill 54 three-bit digits: the last digit ends in two zero bits.
+            buffer = (buffer << 8) | u32::from(bytes.next().copied().unwrap_or(0));
+            held += 8;
+        }
+        held -= 3;
+        (buffer >> held) & WOTS_STEPS
+    })
 }
 
 struct TreeHash {
@@ -255,7 +256,7 @@ impl Key {
     fn wots_public_key(&self, address: &WotsHash) -> Node {
         let mut chain_address = address.clone();
         let mut seed_address = address.prf_adrs();
-        let endpoints = Array::<Node, U57>::from_fn(|chain| {
+        let endpoints = Array::<Node, U54>::from_fn(|chain| {
             let index = chain as u32;
             chain_address.chain_adrs.set(index);
             seed_address.chain_adrs.set(index);
@@ -266,21 +267,33 @@ impl Key {
     }
 
     /// Writes the one-time signature of `message` and returns the key's public leaf.
-    fn wots_sign(&self, address: &WotsHash, message: &Node, out: &mut [u8]) -> Node {
-        let digits = wots_digits(message);
+    fn wots_sign(&self, address: &WotsHash, message: &Node, out: &mut [u8]) -> Option<Node> {
+        let mut prefix = Sha256::new();
+        prefix.update(WOTS_LABEL);
+        prefix.update(self.pk_seed.as_slice());
+        prefix.update(address.compressed());
+        prefix.update(message.as_slice());
+        // Counters from zero: about one in 893 gives digits with the required sum.
+        let (counter, digits) = (0..=u32::MAX).find_map(|counter| {
+            let counter = counter.to_be_bytes();
+            let digits = wots_digits(&prefix.clone().chain_update(counter).finalize());
+            (digits.iter().sum::<u32>() == WOTS_DIGIT_SUM).then_some((counter, digits))
+        })?;
+        out[..WOTS_COUNTER_BYTES].copy_from_slice(&counter);
         let mut chain_address = address.clone();
         let mut seed_address = address.prf_adrs();
-        let endpoints = Array::<Node, U57>::from_fn(|chain| {
+        let endpoints = Array::<Node, U54>::from_fn(|chain| {
             chain_address.chain_adrs.set(chain as u32);
             seed_address.chain_adrs.set(chain as u32);
             let seed = self.hash.prf_sk(&self.sk_seed, &seed_address);
             let steps = digits[chain];
             let value = self.hash.wots_chain(&seed, 0, steps, &chain_address);
-            out[chain * N..(chain + 1) * N].copy_from_slice(&value);
+            let offset = WOTS_COUNTER_BYTES + chain * N;
+            out[offset..offset + N].copy_from_slice(&value);
             self.hash
                 .wots_chain(&value, steps, WOTS_STEPS - steps, &chain_address)
         });
-        self.hash.t(&address.pk_adrs(), &endpoints)
+        Some(self.hash.t(&address.pk_adrs(), &endpoints))
     }
 
     fn xmss_node(&self, address: &WotsHash, height: u32, index: u32) -> Node {
@@ -439,7 +452,7 @@ impl Stream {
         let mut address = tree_address(layer as u32, index >> height);
         address.key_pair_adrs.set(leaf);
         if !path_piece {
-            self.message = key.wots_sign(&address, &self.message, &mut out[..WOTS_BYTES]);
+            self.message = key.wots_sign(&address, &self.message, &mut out[..WOTS_BYTES])?;
             return Some(WOTS_BYTES);
         }
         let mut node = self.message.clone();

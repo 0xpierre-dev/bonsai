@@ -2,10 +2,9 @@
 import argparse
 from pathlib import Path
 from transport import ApduError, App, HidTransport, SpeculosTransport
-from verify import (CHECKSUM_CHAINS, HEIGHTS, MESSAGE_CHAINS, NODE_BYTES, SIGNATURE_BYTES, address,
+from verify import (HEIGHTS, NODE_BYTES, SIGNATURE_BYTES, WOTS_BYTES, address,
                     message_digest, tree_hashes, verify)
 
-WOTS_CHAINS = MESSAGE_CHAINS + CHECKSUM_CHAINS
 FORS_END = NODE_BYTES + 16 * 10 * NODE_BYTES
 TOP_LAYER = len(HEIGHTS) - 1
 TOP_LEAVES = 1 << HEIGHTS[0]
@@ -72,7 +71,7 @@ def sign(app, pk, top, cache, number):
     index = message_digest(bytes(signature), pk, message) & ((1 << 29) - 1)
     drain(FORS_END)
     for layer in (0, 1):
-        drain(len(signature) + WOTS_CHAINS * NODE_BYTES)
+        drain(len(signature) + WOTS_BYTES)
         tree, leaf = divmod(index, 128)
         index = tree
         key = (pk, layer, tree)

@@ -1,30 +1,35 @@
 //! The one-time signature that each hypertree layer uses to sign the root below it.
 //!
-//! This is the WOTS+ of FIPS 205 with base-8 digits: 54 digits carry the signed node and
-//! three carry a checksum, so raising any digit forces another one down.
+//! This is WOTS+C from SPHINCS+C. A plain WOTS+ signature adds checksum chains, so that
+//! raising any digit forces another one down. Here the digits are a hash of the signed node
+//! and a counter, and a signature is valid only if they add up to a fixed sum. Raising one
+//! digit then also forces another down, with no checksum chains and a 4-byte counter.
 use crate::hash::{bits, Hashes, Kind, Node, Position, Reader};
 use crate::params::{
-    N, WOTS_CHAINS, WOTS_CHECKSUM_CHAINS, WOTS_DIGIT_BITS, WOTS_MAX_DIGIT, WOTS_MESSAGE_CHAINS,
+    N, WOTS_CHAINS, WOTS_COUNTER_BYTES, WOTS_DIGIT_BITS, WOTS_DIGIT_SUM, WOTS_LABEL, WOTS_MAX_DIGIT,
 };
+use sha2::{Digest, Sha256};
 
 pub(crate) type Digits = [u32; WOTS_CHAINS];
 
-/// The digit of every chain for a signed node: its base-8 digits, then the checksum's.
-pub(crate) fn digits(message: &Node) -> Digits {
+/// The digit of every chain for a signed node and a counter. A signature may use them only
+/// if [`digit_sum`] gives [`WOTS_DIGIT_SUM`].
+pub(crate) fn digits(hashes: &Hashes, key: Position, message: &Node, counter: &[u8]) -> Digits {
+    let digest = Sha256::new()
+        .chain_update(WOTS_LABEL)
+        .chain_update(hashes.pk_seed)
+        .chain_update(key.address(Kind::WotsChain, [key.leaf, 0, 0]))
+        .chain_update(message)
+        .chain_update(counter)
+        .finalize();
     // 160 bits do not fill 54 three-bit digits: the last digit ends in two zero bits.
     let mut padded = [0; N + 1];
-    padded[..N].copy_from_slice(message);
-    let mut digits = [0; WOTS_CHAINS];
-    let (message_digits, checksum_digits) = digits.split_at_mut(WOTS_MESSAGE_CHAINS);
-    for (chain, digit) in message_digits.iter_mut().enumerate() {
-        *digit = bits(&padded, chain * WOTS_DIGIT_BITS, WOTS_DIGIT_BITS);
-    }
-    let checksum: u32 = message_digits.iter().map(|d| WOTS_MAX_DIGIT - d).sum();
-    for (place, digit) in checksum_digits.iter_mut().rev().enumerate() {
-        *digit = (checksum >> (place * WOTS_DIGIT_BITS)) & WOTS_MAX_DIGIT;
-    }
-    debug_assert!(checksum_digits.len() == WOTS_CHECKSUM_CHAINS);
-    digits
+    padded[..N].copy_from_slice(&digest[..N]);
+    core::array::from_fn(|chain| bits(&padded, chain * WOTS_DIGIT_BITS, WOTS_DIGIT_BITS))
+}
+
+pub(crate) fn digit_sum(digits: &Digits) -> u32 {
+    digits.iter().sum()
 }
 
 /// Advances one chain value from step `from` to step `to`.
@@ -56,14 +61,14 @@ pub(crate) fn compress_endpoints(
     )
 }
 
-/// Recovers the one-time public key (a hypertree leaf) from a signature over `message`.
-pub(crate) fn public_key_from_signature(
+/// Walks every chain value in `signature` to its end and returns the one-time public key
+/// (a hypertree leaf). Does not check the digit sum.
+pub(crate) fn public_key_from_digits(
     hashes: &Hashes,
     key: Position,
-    message: &Node,
+    digits: &Digits,
     signature: &mut Reader,
 ) -> Node {
-    let digits = digits(message);
     let mut endpoints = [[0; N]; WOTS_CHAINS];
     for (index, endpoint) in endpoints.iter_mut().enumerate() {
         *endpoint = chain(
@@ -76,4 +81,17 @@ pub(crate) fn public_key_from_signature(
         );
     }
     compress_endpoints(hashes, key, &endpoints)
+}
+
+/// Recovers the one-time public key from a signature over `message`, or `None` when the
+/// digits do not add up to the required sum.
+pub(crate) fn public_key_from_signature(
+    hashes: &Hashes,
+    key: Position,
+    message: &Node,
+    signature: &mut Reader,
+) -> Option<Node> {
+    let digits = digits(hashes, key, message, signature.take(WOTS_COUNTER_BYTES));
+    (digit_sum(&digits) == WOTS_DIGIT_SUM)
+        .then(|| public_key_from_digits(hashes, key, &digits, signature))
 }
