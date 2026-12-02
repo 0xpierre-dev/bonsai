@@ -2,7 +2,7 @@
 import argparse
 from pathlib import Path
 
-from sign_fixture import fixture_top_tree, sign
+from sign_fixture import setup_key, sign
 from transport import ApduError, App, SpeculosTransport
 
 
@@ -33,14 +33,23 @@ class CacheCommands(App):
 def check(port):
     vectors = Path(__file__).resolve().parents[1] / "vectors"
     app = CacheCommands(SpeculosTransport("127.0.0.1", port, 240))
-    pk, top = fixture_top_tree(0)
+    expected_pk = (vectors / "pk.bin").read_bytes()
 
     def setup():
-        if app.send(0x24, data=bytes(4)) != pk:
+        pk, top = setup_key(app, 0)
+        if pk != expected_pk:
             raise ValueError("unexpected fixture public key")
+        return pk, top
 
-    setup()
-    for ins in (0x03, 0x21, 0x29, 0x2b):
+    # A key is usable only once every top leaf has been read.
+    app.send(0x24, data=bytes(4))
+    app.send(0x27)
+    expect_status(lambda: app.send(0x28), 0x6985)
+    expect_status(lambda: app.send(0x25, data=bytes(4)), 0x6985)
+
+    pk, top = setup()
+    expect_status(lambda: app.send(0x27), 0x6985)
+    for ins in (0x03, 0x21, 0x27, 0x28, 0x29, 0x2b):
         expect_status(lambda: app.send(ins, data=b"x"), 0x6e03)
     number = 130
     app.send(0x25, data=number.to_bytes(4, "big"))
@@ -59,7 +68,8 @@ def check(port):
     if len(cache) != 2:
         raise ValueError("expected both bottom trees in the cache")
     old_tags = {key: tag for key, (_, tag) in cache.items()}
-    setup()
+    if setup() != (pk, top):
+        raise ValueError("a second setup of the same key gave different leaves")
     app.accepted.clear()
     if sign(app, pk, top, cache, number) != expected:
         raise ValueError("failed to recover after key setup")

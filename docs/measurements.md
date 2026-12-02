@@ -6,7 +6,7 @@
 
 That predecessor was measured on a physical Ledger Nano S Plus. Key setup took **21.14 s**. Over 30 messages numbered 130 through 159, signing averaged **19.08 s** with a nearest-rank 90th percentile of **19.68 s** and a slowest signature of 20.05 s. The host assembled and verified signatures, with an empty companion cache at the start of the run, and none of its 60 cache lookups hit. The signing timer covers the device exchanges and companion work through the final read, just before independent verification. The [timing log](hardware-timings.csv) has one row per message. Its digest column refers to the predecessor's signatures, which are in this repository's history at commit `0c02ff2`.
 
-ZPQ-SHA2-160 hashes three more chains per one-time key, about 6% more work in every hypertree tree, and no longer searches counters. Expect setup and signing to be somewhat slower than the figures above until the device is measured again. Thirty signatures also give only a rough 90th percentile.
+ZPQ-SHA2-160 hashes three more chains per one-time key, about 6% more work in every hypertree tree, and no longer searches counters. Key setup is now also split into 43 reads of top-tree leaves in place of one long command. Expect setup and signing to be somewhat slower than the figures above until the device is measured again. Thirty signatures also give only a rough 90th percentile.
 
 ## Vectors
 

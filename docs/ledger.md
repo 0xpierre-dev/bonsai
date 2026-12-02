@@ -33,7 +33,9 @@ All commands use class 0xE0 and short APDUs.
 
 | INS | Data | Purpose |
 | --- | --- | --- |
-| 0x24 | Key number, four bytes big-endian | Set up the key: build the top tree and return the public key |
+| 0x24 | Key number, four bytes big-endian | Begin key setup. Any earlier key and signature are dropped |
+| 0x27 | None | Read the next twelve public leaves of the top tree, in order. The 43rd read returns the last eight and completes the key |
+| 0x28 | None | Read the public key, once setup is complete |
 | 0x25 | Message number, four bytes big-endian | Start a signature and return the selected top-tree leaf |
 | 0x26 | Sibling path of that leaf (P1 = 1 when more follows) | The device checks the path against its own root before releasing anything |
 | 0x21 | None | Read the next piece of the signature; an empty reply ends it |
@@ -41,10 +43,12 @@ All commands use class 0xE0 and short APDUs.
 | 0x2B | None (P1 = page) | Read the tree's public leaves, twelve per page |
 | 0x2A | Path and tag (P1 = layer) | Reuse a path the device certified earlier in this key setup |
 
-The device does not keep the top tree. It computes the root at setup and afterwards checks a path supplied by the host. For the two bottom layers the host may cache a tree's public leaves together with the device's tag over its root. The tag is an HMAC under a key the device draws at each setup, over the public key, layer, tree number and root. On a later signature in the same tree the host sends the path and tag back, and the device recomputes the root from its own leaf and checks the tag before it signs that root. A rejected tag makes the host drop the entry and ask for a fresh path. The host verifies the complete signature before writing it to a new file.
+The device does not keep the top tree. During setup it computes the 512 public leaves one at a time, sends each to the host, and keeps only the few nodes it needs to reach the root. The host rebuilds the tree from those leaves, checks that its root is the one in the public key, and from then on supplies the sibling path of whichever top leaf a signature selects. The device checks that path against its own root before it releases any part of a signature. The host never sees a secret, and commands that need a key fail with status 0x6985 until every leaf has been read.
+
+For the two bottom layers the host may cache a tree's public leaves together with the device's tag over its root. The tag is an HMAC under a key the device draws at each setup, over the public key, layer, tree number and root. On a later signature in the same tree the host sends the path and tag back, and the device recomputes the root from its own leaf and checks the tag before it signs that root. A rejected tag makes the host drop the entry and ask for a fresh path. The host verifies the complete signature before writing it to a new file.
 
 ## Limits of the research signer
 
-- **The host derives the top tree from the secret seed.** `host/sign_fixture.py` computes all 512 top leaves itself, which only works because the test seeds are public. A device holding a real key would have to hand those public leaves to the host at setup.
+- **The host must keep the top leaves.** They are public, about 10 KB per key, and the device cannot sign without a path built from them. A host that loses them has to run key setup again.
 - **The cache rarely helps.** A signature picks one of 2^22 bottom trees and one of 2^15 trees in the layer above, and tags expire at the next setup. In the 30 measured signatures no lookup hit.
 - It asks for no confirmation, does not wipe key material, and has no defence against fault injection. See the [security notes](security.md).

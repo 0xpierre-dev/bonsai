@@ -3,15 +3,13 @@ import argparse
 from pathlib import Path
 from transport import ApduError, App, HidTransport, SpeculosTransport
 from verify import (CHECKSUM_CHAINS, HEIGHTS, MESSAGE_CHAINS, NODE_BYTES, SIGNATURE_BYTES, address,
-                    chain, message_digest, tree_hashes, verify)
+                    message_digest, tree_hashes, verify)
 
 WOTS_CHAINS = MESSAGE_CHAINS + CHECKSUM_CHAINS
 FORS_END = NODE_BYTES + 16 * 10 * NODE_BYTES
-
-
-def fixture_seed(role, key_number):
-    counter = key_number.to_bytes(4, "little")
-    return bytes((role ^ 0xc0) ^ counter[i % 4] ^ ((29 * i) & 255) for i in range(20))
+TOP_LAYER = len(HEIGHTS) - 1
+TOP_LEAVES = 1 << HEIGHTS[0]
+LEAVES_PER_PAGE = 12
 
 
 def fixture_message(number):
@@ -30,19 +28,22 @@ def tree_levels(pk_seed, layer, tree, leaves):
     return levels
 
 
-def fixture_top_tree(key_number):
-    pk_seed = fixture_seed(7, key_number)
-    sk_seed = fixture_seed(5, key_number)
-    short, long = tree_hashes(pk_seed)
-    leaves = []
-    for leaf in range(512):
-        ends = []
-        for i in range(WOTS_CHAINS):
-            secret = short(address(3, 0, 5, leaf, i), sk_seed)
-            ends.append(chain(short, 3, 0, leaf, i, secret, 0, 7))
-        leaves.append(long(address(3, 0, 1, leaf), b"".join(ends)))
-    levels = tree_levels(pk_seed, 3, 0, leaves)
-    return pk_seed + levels[-1][0], levels
+def setup_key(app, key_number):
+    """Set up a test key on the device. Returns its public key and its top tree.
+
+    The device sends the top tree's public leaves while it computes them and keeps only the
+    root. The host rebuilds the tree from those leaves, so it needs nothing secret.
+    """
+    app.send(0x24, data=key_number.to_bytes(4, "big"))
+    raw = b"".join(app.send(0x27) for _ in range(-(-TOP_LEAVES // LEAVES_PER_PAGE)))
+    pk = app.send(0x28)
+    if len(pk) != 2 * NODE_BYTES:
+        raise ValueError("invalid public key response")
+    leaves = [raw[i:i+NODE_BYTES] for i in range(0, len(raw), NODE_BYTES)]
+    levels = tree_levels(pk[:NODE_BYTES], TOP_LAYER, 0, leaves)
+    if levels[-1][0] != pk[NODE_BYTES:]:
+        raise ValueError("top leaves do not hash to the device's public key")
+    return pk, levels
 
 
 def path_for(levels, leaf):
@@ -113,8 +114,8 @@ def main():
         parser.error("number must fit an unsigned 32-bit integer")
     transport = HidTransport() if args.usb else SpeculosTransport("127.0.0.1", args.port, 240)
     app = App(transport)
-    pk, top = fixture_top_tree(0)
-    if app.send(0x24, data=bytes(4)) != pk:
+    pk, top = setup_key(app, 0)
+    if pk != (Path(__file__).resolve().parents[1] / "vectors" / "pk.bin").read_bytes():
         raise ValueError("device fixture key mismatch")
     signature = sign(app, pk, top, {}, args.number)
     with args.output.open("xb") as output:

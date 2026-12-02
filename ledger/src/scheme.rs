@@ -14,7 +14,9 @@ const TOTAL_HEIGHT: u32 = 29;
 const GRIND_BITS: usize = 8;
 const FORS_TREES: usize = 16;
 const FORS_HEIGHT: u32 = 9;
-const TOP_PATH_BYTES: usize = 9 * N;
+const TOP_HEIGHT: usize = HEIGHTS[HEIGHTS.len() - 1] as usize;
+const TOP_LEAVES: u32 = 1 << TOP_HEIGHT;
+const TOP_PATH_BYTES: usize = TOP_HEIGHT * N;
 /// 54 base-8 digits of the signed node, then three checksum digits.
 const WOTS_MESSAGE_CHAINS: usize = 54;
 const WOTS_CHAINS: usize = 57;
@@ -107,7 +109,8 @@ impl TreeHash {
         }
     }
 }
-/// Experimental signer state bound to a seed and its computed public root.
+/// Experimental signer state bound to a seed and its computed public root. Only
+/// [`KeySetup::finish`] makes one, so a key always has its root.
 pub struct Key {
     sk_seed: Node,
     sk_prf: Node,
@@ -129,20 +132,84 @@ pub struct Stream {
     piece: usize,
 }
 
-impl Key {
-    /// Builds the top tree and binds the supplied test seeds to its root.
+/// A key whose top tree is still being computed.
+///
+/// The device does not keep the top tree, and the host needs its public leaves to supply the
+/// sibling path of whichever leaf a signature selects. So the leaves leave the device as they
+/// are made, and only the nodes needed to reach the root stay behind.
+pub struct KeySetup {
+    key: Key,
+    /// By height, the root of a finished subtree that still waits for its right sibling.
+    waiting: [Node; TOP_HEIGHT],
+    next_leaf: u32,
+}
+
+impl KeySetup {
     pub fn new(sk_seed: [u8; N], sk_prf: [u8; N], pk_seed: [u8; N]) -> Self {
-        let mut key = Self {
-            sk_seed: Array(sk_seed),
-            sk_prf: Array(sk_prf),
-            pk_seed: Array(pk_seed),
-            root: Node::default(),
-            hash: TreeHash::new(&pk_seed),
-        };
-        key.root = key.xmss_node(&tree_address(key.top_layer(), 0), key.top_height(), 0);
-        key
+        Self {
+            key: Key {
+                sk_seed: Array(sk_seed),
+                sk_prf: Array(sk_prf),
+                pk_seed: Array(pk_seed),
+                root: Node::default(),
+                hash: TreeHash::new(&pk_seed),
+            },
+            waiting: Default::default(),
+            next_leaf: 0,
+        }
     }
 
+    /// Computes the next top-tree leaves in order, as many as fit in `out`, and returns the
+    /// number of bytes written. Zero means every leaf has been produced.
+    pub fn next_leaves(&mut self, out: &mut [u8]) -> usize {
+        let address = tree_address(self.key.top_layer(), 0);
+        let mut written = 0;
+        for slot in out.chunks_exact_mut(N) {
+            if self.next_leaf == TOP_LEAVES {
+                break;
+            }
+            let mut leaf_address = address.clone();
+            leaf_address.key_pair_adrs.set(self.next_leaf);
+            let mut node = self.key.wots_public_key(&leaf_address);
+            slot.copy_from_slice(&node);
+            written += N;
+
+            // A leaf with an odd index completes a subtree: join it with the subtree waiting
+            // on its left, and repeat one level up for as long as the result is a right child.
+            let mut index = self.next_leaf;
+            let mut height = 0;
+            while index & 1 == 1 {
+                index >>= 1;
+                node = self.key.parent(
+                    &address,
+                    height as u32 + 1,
+                    index,
+                    &self.waiting[height],
+                    &node,
+                );
+                height += 1;
+            }
+            match self.waiting.get_mut(height) {
+                Some(waiting) => *waiting = node,
+                // Only the last leaf climbs past every waiting subtree, to the root.
+                None => self.key.root = node,
+            }
+            self.next_leaf += 1;
+        }
+        written
+    }
+
+    pub fn is_complete(&self) -> bool {
+        self.next_leaf == TOP_LEAVES
+    }
+
+    /// The key, once every leaf has been produced.
+    pub fn finish(self) -> Option<Key> {
+        self.is_complete().then_some(self.key)
+    }
+}
+
+impl Key {
     /// Encodes the public seed followed by the top tree root.
     pub fn public_key(&self) -> [u8; 2 * N] {
         let mut output = [0; 2 * N];
