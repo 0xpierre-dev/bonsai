@@ -5,9 +5,12 @@ import struct
 NODE_BYTES = 20
 HEIGHTS = (9, 6, 7, 7)  # Top first.
 MESSAGE_LABEL = b"ZPQ-SHA2-160/FORS/v1"
-SIGNATURE_BYTES = 8360
-MESSAGE_CHAINS = 54   # Base-8 digits of a 160-bit node, padded with two zero bits.
-CHECKSUM_CHAINS = 3   # The checksum is at most 54 * 7 = 378 < 8**3.
+WOTS_LABEL = b"ZPQ-SHA2-160/WOTS/v1"
+WOTS_CHAINS = 54        # Base-8 digits of a 160-bit hash, padded with two zero bits.
+WOTS_DIGIT_SUM = 229    # Required sum of those digits, which replaces a checksum.
+WOTS_COUNTER_BYTES = 4
+WOTS_BYTES = WOTS_COUNTER_BYTES + WOTS_CHAINS * NODE_BYTES
+SIGNATURE_BYTES = 8136
 
 def address(layer, tree, kind, first=0, second=0, third=0):
     return struct.pack(">BQBIII", layer, tree, kind, first, second, third)
@@ -42,12 +45,12 @@ def chain(hash256, layer, tree, leaf, chain_index, value, start, end):
     return value
 
 
-def wots_digits(node):
-    """Base-8 digits of a signed node, most significant first, then its checksum digits."""
-    value = int.from_bytes(node, "big") << (MESSAGE_CHAINS * 3 - NODE_BYTES * 8)
-    digits = [(value >> (i * 3)) & 7 for i in reversed(range(MESSAGE_CHAINS))]
-    checksum = sum(7 - digit for digit in digits)
-    return digits + [(checksum >> (i * 3)) & 7 for i in reversed(range(CHECKSUM_CHAINS))]
+def wots_digits(pk_seed, layer, tree, leaf, node, counter):
+    """Base-8 digits, most significant first, of the hash of a signed node and a counter."""
+    data = WOTS_LABEL + pk_seed + address(layer, tree, 0, leaf) + node + counter
+    value = int.from_bytes(hashlib.sha256(data).digest()[:NODE_BYTES], "big")
+    value <<= WOTS_CHAINS * 3 - NODE_BYTES * 8
+    return [(value >> (i * 3)) & 7 for i in reversed(range(WOTS_CHAINS))]
 
 
 def verify(public_key, message, signature):
@@ -86,7 +89,11 @@ def verify(public_key, message, signature):
 
     for layer, tree_height in enumerate(reversed(heights)):
         tree, leaf = divmod(index, 1 << tree_height)
-        digits = wots_digits(value)
+        counter = signature[at:at + WOTS_COUNTER_BYTES]
+        at += WOTS_COUNTER_BYTES
+        digits = wots_digits(pk_seed, layer, tree, leaf, value, counter)
+        if sum(digits) != WOTS_DIGIT_SUM:
+            return False
         endpoints = []
         for chain_index, digit in enumerate(digits):
             element = signature[at:at + NODE_BYTES]

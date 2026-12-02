@@ -6,7 +6,7 @@
 use crate::hash::{message_digest, Address, Hashes, Kind, MessageDigest, Node, Position};
 use crate::params::{
     FORS_HEIGHT, FORS_TREES, HEIGHTS, MESSAGE_LABEL, N, PUBLIC_KEY_BYTES, SIGNATURE_BYTES,
-    WOTS_CHAINS, WOTS_MAX_DIGIT,
+    WOTS_CHAINS, WOTS_DIGIT_SUM, WOTS_MAX_DIGIT,
 };
 use crate::{fors, wots};
 use alloc::{vec, vec::Vec};
@@ -57,17 +57,23 @@ impl SigningKey {
     /// Signs the exact `message` bytes.
     #[must_use]
     pub fn sign(&self, message: &[u8]) -> [u8; SIGNATURE_BYTES] {
-        self.sign_with(message, |grind| grind == 0)
+        self.sign_with(
+            message,
+            |grind| grind == 0,
+            |_layer, sum| sum == WOTS_DIGIT_SUM,
+        )
     }
 
-    /// Signs with the first randomizer whose grinding bits satisfy `accept`. Tests use this
-    /// to build signatures that break the grinding rule and nothing else.
+    /// Signs with the first randomizer whose grinding bits satisfy `grind_ok` and, in each
+    /// layer, the first counter whose digit sum satisfies `sum_ok`. Tests use this to build
+    /// signatures that break one of the two rules and nothing else.
     pub(crate) fn sign_with(
         &self,
         message: &[u8],
-        accept: impl Fn(u32) -> bool,
+        grind_ok: impl Fn(u32) -> bool,
+        sum_ok: impl Fn(usize, u32) -> bool,
     ) -> [u8; SIGNATURE_BYTES] {
-        let (randomizer, digest) = self.randomizer(message, accept);
+        let (randomizer, digest) = self.randomizer(message, grind_ok);
         let mut out = Vec::with_capacity(SIGNATURE_BYTES);
         out.extend(randomizer);
 
@@ -75,7 +81,7 @@ impl SigningKey {
         let mut index = digest.index;
         for layer in 0..HEIGHTS.len() {
             let key = Position::new(layer, index);
-            self.wots_sign(key, &signed, &mut out);
+            self.wots_sign(key, &signed, |sum| sum_ok(layer, sum), &mut out);
             let rebuilt;
             let levels = if layer == TOP_LAYER {
                 &self.top
@@ -146,9 +152,24 @@ impl SigningKey {
         wots::compress_endpoints(&self.hashes, key, &endpoints)
     }
 
-    /// Appends the one-time signature of `message` under the key at `key`.
-    fn wots_sign(&self, key: Position, message: &Node, out: &mut Vec<u8>) {
-        for (chain, digit) in wots::digits(message).into_iter().enumerate() {
+    /// Appends the one-time signature of `message` under the key at `key`, trying counters
+    /// from zero until the digit sum satisfies `sum_ok`.
+    fn wots_sign(
+        &self,
+        key: Position,
+        message: &Node,
+        sum_ok: impl Fn(u32) -> bool,
+        out: &mut Vec<u8>,
+    ) {
+        let (counter, digits) = (0..=u32::MAX)
+            .find_map(|counter| {
+                let counter = counter.to_be_bytes();
+                let digits = wots::digits(&self.hashes, key, message, &counter);
+                sum_ok(wots::digit_sum(&digits)).then_some((counter, digits))
+            })
+            .expect("about one counter in 893 has the required digit sum");
+        out.extend(counter);
+        for (chain, digit) in digits.into_iter().enumerate() {
             let secret = self.wots_secret(key, chain);
             out.extend(wots::chain(&self.hashes, key, chain, secret, 0, digit));
         }

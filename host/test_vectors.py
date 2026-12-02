@@ -2,7 +2,7 @@ import json
 import unittest
 from pathlib import Path
 
-from verify import verify, wots_digits
+from verify import verify
 
 VECTORS = Path(__file__).resolve().parents[1] / "vectors"
 
@@ -20,12 +20,11 @@ class Vectors(unittest.TestCase):
         cases = json.loads((VECTORS / "kat.json").read_text())["cases"]
         self.assertTrue(any(case["valid"] for case in cases))
         self.assertTrue(any(not case["valid"] for case in cases))
+        # Cases that are right in every respect but one rule: see src/tests.rs.
+        for rule in ("grinding-bits-not-zero", "digit-sum-wrong-in-layer-0"):
+            self.assertIn(rule, [case["name"] for case in cases])
         for case in cases:
             with self.subTest(case=case["name"]):
                 accepted = verify(*(bytes.fromhex(case[field])
                                     for field in ("public_key", "message", "signature")))
                 self.assertEqual(accepted, case["valid"])
-
-    def test_checksum_digits(self):
-        self.assertEqual(wots_digits(bytes(20)), [0] * 54 + [5, 7, 2])
-        self.assertEqual(wots_digits(b"\xff" * 20), [7] * 53 + [4, 0, 0, 3])

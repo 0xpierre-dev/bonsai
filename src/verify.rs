@@ -6,7 +6,7 @@ use crate::{fors, wots};
 /// Returns whether `signature` is a valid signature of the exact `message` bytes under
 /// `public_key`.
 ///
-/// A public key is 40 bytes and a signature 8,360 bytes. Any other length is rejected.
+/// A public key is 40 bytes and a signature 8,136 bytes. Any other length is rejected.
 /// Verification never panics and its cost does not depend on the message length beyond
 /// hashing it once.
 #[must_use]
@@ -37,7 +37,10 @@ fn verify_sized(
     let mut index = digest.index;
     for (layer, height) in HEIGHTS.into_iter().enumerate() {
         let key = Position::new(layer, index);
-        let leaf = wots::public_key_from_signature(&hashes, key, &signed, &mut signature);
+        let Some(leaf) = wots::public_key_from_signature(&hashes, key, &signed, &mut signature)
+        else {
+            return false;
+        };
         let path = signature.take(height * N);
         signed = fold_path(&hashes, leaf, key.leaf, path, |height, index| {
             key.tree_node(height, index)

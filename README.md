@@ -2,7 +2,7 @@
 
 An experimental post-quantum signature scheme proposed for Zcash transparent outputs. The name stands for Zcash post-quantum, SHA-2, 160-bit hashes.
 
-It is hash-based and follows SLH-DSA (FIPS 205), with parameters chosen so a hardware wallet can sign: 20-byte tree nodes, a 40-byte public key and an 8,360-byte signature. The one change to the construction is that eight bits of the message digest must be zero.
+It is hash-based and follows SLH-DSA (FIPS 205), with parameters chosen so a hardware wallet can sign: 20-byte tree nodes, a 40-byte public key and an 8,136-byte signature. It makes two changes to the construction, both from SPHINCS+C: one-time signatures use a fixed digit sum in place of a checksum, and eight bits of the message digest must be zero.
 
 **Status: research.** There is no security proof for this parameter set and no outside review. The only keys in this repository are public test keys. Do not protect anything of value with it.
 
@@ -31,7 +31,7 @@ assert!(zpq_sha2_160::verify(&key.public_key(), b"message", &signature));
 | Hash width | 160 bits, SHA-256 and SHA-512 truncated |
 | FORS | 16 trees of height 9, plus 8 grinding bits |
 | Hypertree | 4 layers of heights 9, 6, 7, 7 from the top |
-| One-time signatures | 57 chains of 7 steps (54 digits and a 3-digit checksum) |
+| One-time signatures | 54 chains of 7 steps, digits adding up to 229, no checksum chains |
 | Design budget | 2^26 signatures per key, at about 132 bits of classical security |
 
 ## Tests
@@ -50,4 +50,4 @@ The Rust tests check that the files under `vectors/` are exactly what the refere
 - [Ledger research signer](docs/ledger.md): build the firmware and reproduce a vector in the emulator.
 - [Measurements](docs/measurements.md): what was timed on a device, and on which version of the scheme.
 - [Sources and licences](docs/credits.md).
-- [Parameter study](https://pq-transparent.valargroup.dev/): why these parameters. It currently describes the previous layout, which used a fixed digit sum in place of the checksum and had 8,136-byte signatures.
+- [Parameter study](https://pq-transparent.valargroup.dev/): why these parameters.

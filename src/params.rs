@@ -19,14 +19,14 @@ pub const TOTAL_HEIGHT: usize = 29;
 pub const WOTS_DIGIT_BITS: usize = 3;
 /// Largest digit, and the number of hash steps in a full chain.
 pub const WOTS_MAX_DIGIT: u32 = (1 << WOTS_DIGIT_BITS) - 1;
-/// Chains that carry the signed node: `ceil(160 / 3)`.
-pub const WOTS_MESSAGE_CHAINS: usize = (8 * N).div_ceil(WOTS_DIGIT_BITS);
-/// Chains that carry the checksum, which is at most `54 * 7 = 378 < 8^3`.
-pub const WOTS_CHECKSUM_CHAINS: usize = 3;
-/// Chains in a one-time signature.
-pub const WOTS_CHAINS: usize = WOTS_MESSAGE_CHAINS + WOTS_CHECKSUM_CHAINS;
-/// Bytes of one one-time signature.
-pub const WOTS_BYTES: usize = WOTS_CHAINS * N;
+/// Chains in a one-time signature: `ceil(160 / 3)`. There are no checksum chains.
+pub const WOTS_CHAINS: usize = (8 * N).div_ceil(WOTS_DIGIT_BITS);
+/// Required sum of the digits, which replaces a checksum.
+pub const WOTS_DIGIT_SUM: u32 = 229;
+/// Bytes of the counter the signer searches to reach [`WOTS_DIGIT_SUM`].
+pub const WOTS_COUNTER_BYTES: usize = 4;
+/// Bytes of one one-time signature: the counter, then one value per chain.
+pub const WOTS_BYTES: usize = WOTS_COUNTER_BYTES + WOTS_CHAINS * N;
 
 /// Bytes of one FORS proof: a secret and its sibling path.
 pub const FORS_PROOF_BYTES: usize = (1 + FORS_HEIGHT) * N;
@@ -39,6 +39,8 @@ pub const SIGNATURE_BYTES: usize =
 
 /// Label hashed with every message. It separates this scheme from any other use of the key.
 pub(crate) const MESSAGE_LABEL: &[u8] = b"ZPQ-SHA2-160/FORS/v1";
+/// Label hashed when deriving one-time-signature digits.
+pub(crate) const WOTS_LABEL: &[u8] = b"ZPQ-SHA2-160/WOTS/v1";
 
 const _: () = {
     let mut total = 0;
@@ -48,10 +50,9 @@ const _: () = {
         layer += 1;
     }
     assert!(total == TOTAL_HEIGHT);
-    assert!(WOTS_MESSAGE_CHAINS == 54);
-    let largest_checksum = WOTS_MESSAGE_CHAINS * WOTS_MAX_DIGIT as usize;
-    assert!(largest_checksum < 1 << (WOTS_CHECKSUM_CHAINS * WOTS_DIGIT_BITS));
-    assert!(SIGNATURE_BYTES == 8360);
+    assert!(WOTS_CHAINS == 54);
+    assert!(WOTS_DIGIT_SUM <= WOTS_CHAINS as u32 * WOTS_MAX_DIGIT);
+    assert!(SIGNATURE_BYTES == 8136);
     // The message digest is one SHA-512 output.
     assert!(FORS_TREES * FORS_HEIGHT + GRIND_BITS + TOTAL_HEIGHT <= 512);
 };

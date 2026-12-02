@@ -32,15 +32,19 @@ Three points follow.
 - **132 bits is close to 128.** Against an attacker making 2^118 hash calls a year, a key at its full budget is forged with probability about 1 in 21,600 a year. A 128-bit scheme under the same attacker is 1 in 1,024, and a key limited by the 160-bit hashes is 1 in 4.4 trillion.
 - **Grinding adds eight bits.** The signer pays for it once, about 256 randomizer attempts. A forger pays it on every attempt.
 
+The fixed digit sum of the one-time signatures does not enter these figures. It replaces the checksum and gives the same protection: a forger who raises one digit must lower another, which needs a preimage of a 160-bit chain value.
+
 ## Assumptions
 
 - SHA-256 and SHA-512, truncated to 160 bits and keyed by the public seed and an address, behave as the tweakable hash functions the SPHINCS+ analysis needs: a pseudorandom function for secrets, and second-preimage resistance across many targets for chains and trees.
 - HMAC-SHA-512 is a pseudorandom function, so randomizers are unpredictable to anyone without SK.prf. Without that, an attacker choosing messages could aim signatures at one FORS key.
-- The one-time signature with its checksum, the Merkle trees and FORS are those of FIPS 205 and inherit its analysis (Bernstein et al., The SPHINCS+ Signature Framework, CCS 2019; Hülsing and Kudinov, Recovering the Tight Security Proof of SPHINCS+, Asiacrypt 2022). The grinding rule is analysed as FORS+C in the SPHINCS+C paper.
+- The chains, the Merkle trees and FORS are those of FIPS 205 and inherit its analysis (Bernstein et al., The SPHINCS+ Signature Framework, CCS 2019; Hülsing and Kudinov, Recovering the Tight Security Proof of SPHINCS+, Asiacrypt 2022).
+- The fixed digit sum and the grinding rule are analysed as WOTS+C and FORS+C in the SPHINCS+C paper. The hash that produces the digits must behave like a random function of the signed node and the counter: an attacker who could steer it toward chosen digits could reuse revealed chain values.
 
 ## What is not established
 
 - No reduction has been written for this parameter set. A 20-byte node with this mix of SHA-256 and SHA-512 is not a FIPS 205 parameter set, and the proofs cited above have not been re-derived for it.
+- The digit hash shares address type 0 with the first step of chain 0. The two are kept apart by their prefixes and input lengths, not by the address, which is sound today and easy to break in a later edit.
 - Quantum security beyond the Grover estimates above.
 - Security when many keys are attacked at once. Every hash includes the public seed, which is the standard defence, but no bound is stated here.
 - Whether 2^26 signatures and 132 bits are the right targets for Zcash. They are choices of the parameter study.
@@ -58,4 +62,4 @@ These points concern a device that holds a real key. They do not affect verifier
 - [NIST SP 800-230, initial public draft](https://csrc.nist.gov/pubs/sp/800/230/ipd) (April 2026) adds six SLH-DSA parameter sets limited to 2^24 signatures per key, with smaller signatures and faster verification than the FIPS 205 sets.
 - Kudinov and Nick, Hash-based Signature Schemes for Bitcoin, [ePrint 2025/2203](https://eprint.iacr.org/2025/2203), study SPHINCS+ variants with limited signature counts for Bitcoin and report signatures of roughly 3.4 to 4.0 KB at 128-bit hashes.
 
-ZPQ-SHA2-160 signatures are larger than both because nodes are 160 bits wide, because its base-8 chains were chosen to keep signing fast on a hardware wallet, and because it keeps the standard checksum in its one-time signatures.
+ZPQ-SHA2-160 signatures are larger than both because nodes are 160 bits wide and because its base-8 chains were chosen to keep signing fast on a hardware wallet.
