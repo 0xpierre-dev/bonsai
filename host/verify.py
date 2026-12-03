@@ -6,6 +6,7 @@ NODE_BYTES = 20
 HEIGHTS = (16, 8, 8)  # Top first.
 MESSAGE_LABEL = b"ZPQ-SHA2-160/FORS/v1"
 WOTS_LABEL = b"ZPQ-SHA2-160/WOTS/v1"
+BUFF_LABEL = b"ZPQ-SHA2-160/BUFF/v1"
 WOTS_CHAINS = 53        # Base-8 digits of a 160-bit hash, after the required leading zero bit.
 WOTS_DIGIT_SUM = 232    # Required sum of those digits, which replaces a checksum.
 WOTS_COUNTER_BYTES = 4
@@ -37,7 +38,7 @@ def tree_hashes(seed_bytes):
 
 
 def binding_digest(public_key, message):
-    return hashlib.sha384(b"ZPQ-SHA2-160/BUFF/v1" + public_key + message).digest()
+    return hashlib.sha384(BUFF_LABEL + public_key + message).digest()
 
 
 def message_digest(randomizer, public_key, message):

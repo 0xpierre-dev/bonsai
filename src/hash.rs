@@ -1,6 +1,7 @@
 //! Hash functions, hash addresses and the Merkle path fold shared by signing and verification.
 use crate::params::{
-    FORS_HEIGHT, FORS_TREES, GRIND_BITS, HEIGHTS, MESSAGE_LABEL, N, PUBLIC_KEY_BYTES, TOTAL_HEIGHT,
+    BUFF_LABEL, FORS_HEIGHT, FORS_TREES, GRIND_BITS, HEIGHTS, MESSAGE_LABEL, N, PUBLIC_KEY_BYTES,
+    TOTAL_HEIGHT,
 };
 use sha2::{Digest, Sha256, Sha384, Sha512};
 
@@ -136,7 +137,7 @@ pub(crate) fn binding_digest(
     message: &[u8],
 ) -> [u8; crate::params::BUFF_BYTES] {
     Sha384::new()
-        .chain_update(b"ZPQ-SHA2-160/BUFF/v1")
+        .chain_update(BUFF_LABEL)
         .chain_update(public_key)
         .chain_update(message)
         .finalize()

@@ -38,7 +38,7 @@ assert!(zpq_sha2_160::verify(&key.public_key(), b"message", &signature));
 | Signature binding | SHA-384 over a scheme label, public key and message |
 | Modeled FORS lifetime at 160 classical bits | About 2^21.48 signatures for a regular key and 2^28.78 for a custody key |
 
-On a physical Nano S Plus, regular setup took 20.33 s and signing took 23.96 s at p90 (30 signatures). On four x86-64 vCPUs without SHA-NI, custody setup took 3.13 s at the median and signing took 142.66 ms at p90 (90 signatures). [Measurements and raw samples](docs/measurements.md)
+On a physical Nano S Plus, regular setup took 20.33 s and signing took 23.96 s at p90 (30 signatures). On four x86-64 vCPUs without SHA-NI, custody setup took 3.13 s at the median and signing took 142.66 ms at p90 (90 signatures). Both runs used the previous key derivation at commit 9458f21 and have not been repeated since the derivation changed. [Measurements and raw samples](docs/measurements.md)
 
 ## Tests
 

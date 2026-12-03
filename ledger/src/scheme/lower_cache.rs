@@ -2,7 +2,7 @@
 use super::*;
 
 const MAX_HEIGHT: usize = 8;
-const LIVE_LOWER_HEIGHT: usize = 7;
+const LIVE_LOWER_HEIGHT: usize = LOWER_LIVE_HEIGHT as usize;
 const MAX_LEAVES: usize = 1 << LIVE_LOWER_HEIGHT;
 
 impl Key {

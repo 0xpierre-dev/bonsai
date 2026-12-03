@@ -6,7 +6,8 @@
 //! digit then also forces another down, with no checksum chains and a 4-byte counter.
 use crate::hash::{bits, Hashes, Kind, Node, Position, Reader};
 use crate::params::{
-    N, WOTS_CHAINS, WOTS_COUNTER_BYTES, WOTS_DIGIT_BITS, WOTS_DIGIT_SUM, WOTS_LABEL, WOTS_MAX_DIGIT,
+    N, WOTS_CHAINS, WOTS_COUNTER_BYTES, WOTS_DIGIT_BITS, WOTS_DIGIT_SUM, WOTS_LABEL,
+    WOTS_LEADING_ZERO_BITS, WOTS_MAX_DIGIT,
 };
 use sha2::{Digest, Sha256};
 
@@ -27,9 +28,14 @@ pub(crate) fn digits(
         .chain_update(message)
         .chain_update(counter)
         .finalize();
-    let digits =
-        core::array::from_fn(|chain| bits(&digest, 1 + chain * WOTS_DIGIT_BITS, WOTS_DIGIT_BITS));
-    (digest[0] & 0x80 == 0, digits)
+    let digits = core::array::from_fn(|chain| {
+        bits(
+            &digest,
+            WOTS_LEADING_ZERO_BITS + chain * WOTS_DIGIT_BITS,
+            WOTS_DIGIT_BITS,
+        )
+    });
+    (bits(&digest, 0, WOTS_LEADING_ZERO_BITS) == 0, digits)
 }
 
 pub(crate) fn digit_sum(digits: &Digits) -> u32 {

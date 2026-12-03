@@ -7,13 +7,14 @@ use crate::hash::{
     binding_digest, message_digest, Address, Hashes, Kind, MessageDigest, Node, Position,
 };
 use crate::params::{
-    FORS_HEIGHT, FORS_TREES, HEIGHTS, LIVE_HEIGHT, MESSAGE_LABEL, N, PUBLIC_KEY_BYTES,
-    SIGNATURE_BYTES, TOTAL_HEIGHT, WOTS_CHAINS, WOTS_DIGIT_SUM, WOTS_MAX_DIGIT,
+    FORS_HEIGHT, FORS_TREES, HEIGHTS, KEY_LABEL, LIVE_HEIGHTS, MESSAGE_LABEL, N, PARAMETER_BLOCK,
+    PRUNED_NODE_LABEL, PRUNED_POSITION_BITS, PUBLIC_KEY_BYTES, SIGNATURE_BYTES, WOTS_CHAINS,
+    WOTS_DIGIT_SUM, WOTS_MAX_DIGIT,
 };
 use crate::{fors, wots};
 use alloc::{vec, vec::Vec};
 use hmac::{Hmac, Mac};
-use sha2::Sha512;
+use sha2::{Digest, Sha512};
 use zeroize::Zeroize;
 
 /// Every level of a Merkle tree, leaves first, root last.
@@ -29,12 +30,27 @@ pub enum KeyMode {
     Custody = 1,
 }
 
-fn derive_secret(mut input: Node, mode: KeyMode, role: u8) -> Node {
-    let mut mac = Hmac::<Sha512>::new_from_slice(&input).unwrap();
-    input.zeroize();
-    mac.update(b"ZPQ-SHA2-160/7860/key/v1");
-    mac.update(&[mode as u8, role]);
-    mac.finalize().into_bytes()[..N].try_into().unwrap()
+/// Derives SK.seed (role 0) and SK.prf (role 1) from both secret inputs. The HMAC key is the
+/// first input followed by the second, so changing either input changes both secrets. The HMAC
+/// message is the key label, the mode and role bytes, then the SHA-512 hash of the parameter
+/// block, so a change to any parameter or label also gives unrelated secrets.
+pub(crate) fn derive_secrets(mut first: Node, mut second: Node, mode: KeyMode) -> (Node, Node) {
+    let mut key = [0; 2 * N];
+    key[..N].copy_from_slice(&first);
+    key[N..].copy_from_slice(&second);
+    first.zeroize();
+    second.zeroize();
+    let parameters = Sha512::digest(PARAMETER_BLOCK);
+    let derive = |role: u8| -> Node {
+        let mut mac = Hmac::<Sha512>::new_from_slice(&key).unwrap();
+        mac.update(KEY_LABEL);
+        mac.update(&[mode as u8, role]);
+        mac.update(&parameters);
+        mac.finalize().into_bytes()[..N].try_into().unwrap()
+    };
+    let secrets = (derive(0), derive(1));
+    key.zeroize();
+    secrets
 }
 
 /// A signing key: two secret seeds, the public seed and the prepared top tree.
@@ -48,8 +64,8 @@ pub struct SigningKey {
 }
 
 impl SigningKey {
-    /// Derives the key from its three seeds. `sk_seed` generates every secret value,
-    /// `sk_prf` generates randomizers, and `pk_seed` is public.
+    /// Derives the key from its three seeds. `sk_seed` and `sk_prf` are secret and together
+    /// derive every secret value and randomizer. `pk_seed` is public.
     ///
     /// Regular setup builds 512 leaves. Custody setup distributes the full top
     /// tree across available CPUs when built with the default standard-library support.
@@ -69,10 +85,11 @@ impl SigningKey {
         pk_seed: Node,
         workers: usize,
     ) -> Self {
+        let (sk_seed, sk_prf) = derive_secrets(sk_seed, sk_prf, mode);
         let mut key = Self {
             mode,
-            sk_seed: derive_secret(sk_seed, mode, 0),
-            sk_prf: derive_secret(sk_prf, mode, 1),
+            sk_seed,
+            sk_prf,
             public_key: [0; PUBLIC_KEY_BYTES],
             hashes: Hashes::new(&pk_seed),
             top: Vec::new(),
@@ -93,11 +110,29 @@ impl SigningKey {
     /// Signs the exact `message` bytes.
     #[must_use]
     pub fn sign(&self, message: &[u8]) -> [u8; SIGNATURE_BYTES] {
-        self.sign_with(message, |_layer, clear, sum| clear && sum == WOTS_DIGIT_SUM)
+        self.sign_choosing(message, |_layer, clear, sum| clear && sum == WOTS_DIGIT_SUM)
     }
 
-    /// Tests can select a counter with the wrong digit sum in exactly one layer.
+    /// Every level of the prepared top tree, leaves first.
+    #[cfg(test)]
+    pub(crate) fn top_levels(&self) -> &[Vec<Node>] {
+        &self.top
+    }
+
+    /// Signs with another rule for accepting a one-time counter, so tests can build signatures
+    /// that break or bend that rule in one layer. Only test builds have it: an honest signer
+    /// always takes the smallest qualifying counter.
+    #[cfg(test)]
     pub(crate) fn sign_with(
+        &self,
+        message: &[u8],
+        sum_ok: impl Fn(usize, bool, u32) -> bool,
+    ) -> [u8; SIGNATURE_BYTES] {
+        self.sign_choosing(message, sum_ok)
+    }
+
+    /// Signs, giving each layer the first counter from zero upward that `sum_ok` accepts.
+    fn sign_choosing(
         &self,
         message: &[u8],
         sum_ok: impl Fn(usize, bool, u32) -> bool,
@@ -144,10 +179,8 @@ impl SigningKey {
             let mut randomizer = [0; N];
             randomizer.copy_from_slice(&tag.into_bytes()[..N]);
             let digest = message_digest(&randomizer, &self.public_key, message);
-            let live_bits = TOTAL_HEIGHT - HEIGHTS[TOP_LAYER] + LIVE_HEIGHT;
             if digest.grind == 0
-                && (self.mode == KeyMode::Custody
-                    || (digest.index >> live_bits == 0 && digest.index & 0x8080 == 0))
+                && (self.mode == KeyMode::Custody || digest.index & PRUNED_POSITION_BITS == 0)
             {
                 return (randomizer, digest);
             }
@@ -193,7 +226,9 @@ impl SigningKey {
     }
 
     /// Appends the one-time signature of `message` under the key at `key`, trying counters
-    /// from zero until the digit sum satisfies `sum_ok`.
+    /// from zero until the digit sum satisfies `sum_ok`. The search runs in order on one
+    /// thread, so the honest signer always emits the smallest qualifying counter. A one-time
+    /// key that released a second set of digits would be close to forgeable.
     fn wots_sign(
         &self,
         key: Position,
@@ -219,8 +254,7 @@ impl SigningKey {
     fn tree(&self, key: Position, workers: usize) -> Levels {
         let full = HEIGHTS[key.layer];
         let live = match self.mode {
-            KeyMode::Regular if key.layer == TOP_LAYER => LIVE_HEIGHT,
-            KeyMode::Regular => full - 1,
+            KeyMode::Regular => LIVE_HEIGHTS[key.layer],
             KeyMode::Custody => full,
         };
         let mut levels = merkle_levels(&self.hashes, self.leaves(key, live, workers), |h, i| {
@@ -229,7 +263,7 @@ impl SigningKey {
         for h in live..full {
             let mut mac = Hmac::<Sha512>::new_from_slice(&self.sk_prf).unwrap();
             mac.update(&self.public_key[..N]);
-            mac.update(b"ZPQ-SHA2-160/pruned-node/v3");
+            mac.update(PRUNED_NODE_LABEL);
             mac.update(&key.tree_node(h as u32, 1));
             let pair = levels.last_mut().unwrap();
             pair.push(mac.finalize().into_bytes()[..N].try_into().unwrap());

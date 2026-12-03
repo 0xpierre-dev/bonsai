@@ -14,8 +14,28 @@ pub const GRIND_BITS: usize = 0;
 pub const HEIGHTS: [usize; 3] = [8, 8, 16];
 /// Height of the whole hypertree: a signature selects one of `2^32` FORS keys.
 pub const TOTAL_HEIGHT: usize = 32;
-/// Height of the live subtree in a regular key.
-pub const LIVE_HEIGHT: usize = 9;
+/// Height of the live subtree of each layer in a regular key, bottom layer first. A regular key
+/// builds only these leaves and derives the omitted right sibling at every height above them.
+pub const LIVE_HEIGHTS: [usize; 3] = [7, 7, 9];
+/// Height of the live subtree of the top layer in a regular key.
+pub const LIVE_HEIGHT: usize = LIVE_HEIGHTS[HEIGHTS.len() - 1];
+/// Position bits a regular key's randomizer must leave zero: in each layer, the bits that would
+/// select a leaf outside the live subtree.
+#[cfg_attr(not(feature = "sign"), allow(dead_code))]
+pub(crate) const PRUNED_POSITION_BITS: u32 = {
+    let mut mask = 0u32;
+    let (mut layer, mut shift) = (0, 0);
+    while layer < HEIGHTS.len() {
+        let mut bit = LIVE_HEIGHTS[layer];
+        while bit < HEIGHTS[layer] {
+            mask |= 1 << (shift + bit);
+            bit += 1;
+        }
+        shift += HEIGHTS[layer];
+        layer += 1;
+    }
+    mask
+};
 /// Size of the SHA-384 key and message binding.
 pub const BUFF_BYTES: usize = 48;
 
@@ -23,8 +43,10 @@ pub const BUFF_BYTES: usize = 48;
 pub const WOTS_DIGIT_BITS: usize = 3;
 /// Largest digit, and the number of hash steps in a full chain.
 pub const WOTS_MAX_DIGIT: u32 = (1 << WOTS_DIGIT_BITS) - 1;
+/// Leading bits of the digit hash that must be zero. The digits follow them.
+pub const WOTS_LEADING_ZERO_BITS: usize = 1;
 /// Chains in a one-time signature: `159 / 3`. There are no checksum chains.
-pub const WOTS_CHAINS: usize = (8 * N - 1) / WOTS_DIGIT_BITS;
+pub const WOTS_CHAINS: usize = (8 * N - WOTS_LEADING_ZERO_BITS) / WOTS_DIGIT_BITS;
 /// Required sum of the digits, which replaces a checksum.
 pub const WOTS_DIGIT_SUM: u32 = 232;
 /// Bytes of the counter the signer searches to reach [`WOTS_DIGIT_SUM`].
@@ -45,6 +67,131 @@ pub const SIGNATURE_BYTES: usize =
 pub(crate) const MESSAGE_LABEL: &[u8] = b"ZPQ-SHA2-160/FORS/v1";
 /// Label hashed when deriving one-time-signature digits.
 pub(crate) const WOTS_LABEL: &[u8] = b"ZPQ-SHA2-160/WOTS/v1";
+/// Label of the SHA-384 key and message binding.
+pub(crate) const BUFF_LABEL: &[u8] = b"ZPQ-SHA2-160/BUFF/v1";
+/// Label of the derived right siblings that stand in for a regular key's omitted subtrees.
+pub(crate) const PRUNED_NODE_LABEL: &[u8] = b"ZPQ-SHA2-160/pruned-node/v3";
+/// Label of the secret seed derivation. Its version must change with any change to the
+/// construction that [`PARAMETER_BLOCK`] does not describe, such as the hash functions, the
+/// address layout or how digits are read.
+#[cfg_attr(not(feature = "sign"), allow(dead_code))]
+pub(crate) const KEY_LABEL: &[u8] = b"ZPQ-SHA2-160/key/v2";
+
+/// The labels in [`PARAMETER_BLOCK`], in order.
+const PARAMETER_LABELS: [&[u8]; 4] = [MESSAGE_LABEL, WOTS_LABEL, BUFF_LABEL, PRUNED_NODE_LABEL];
+/// Integers in [`PARAMETER_BLOCK`]: five, then two per layer, then six.
+const PARAMETER_INTEGERS: usize = 5 + 2 * HEIGHTS.len() + 6;
+/// Bytes of [`PARAMETER_BLOCK`].
+pub(crate) const PARAMETER_BLOCK_BYTES: usize = {
+    let mut bytes = 4 * PARAMETER_INTEGERS;
+    let mut label = 0;
+    while label < PARAMETER_LABELS.len() {
+        bytes += 4 + PARAMETER_LABELS[label].len();
+        label += 1;
+    }
+    bytes
+};
+
+/// Every parameter and label that decides what a one-time key signs, in one encoding. The
+/// derivation of both secret seeds hashes it, so a change to any of them gives unrelated
+/// secrets instead of letting the same one-time keys sign other nodes or other digits.
+///
+/// Each integer is four bytes big-endian. Each label is its length as four bytes big-endian,
+/// then its bytes. This is the only place the block is built, and it must equal
+/// [`PUBLISHED_PARAMETER_BLOCK`].
+#[cfg_attr(not(feature = "sign"), allow(dead_code))]
+pub(crate) const PARAMETER_BLOCK: [u8; PARAMETER_BLOCK_BYTES] = {
+    let mut block = BlockWriter {
+        bytes: [0; PARAMETER_BLOCK_BYTES],
+        len: 0,
+    };
+    block.integer(N);
+    block.integer(FORS_TREES);
+    block.integer(FORS_HEIGHT);
+    block.integer(GRIND_BITS);
+    block.integer(HEIGHTS.len());
+    let mut layer = 0;
+    while layer < HEIGHTS.len() {
+        block.integer(HEIGHTS[layer]);
+        block.integer(LIVE_HEIGHTS[layer]);
+        layer += 1;
+    }
+    block.integer(WOTS_DIGIT_BITS);
+    block.integer(WOTS_CHAINS);
+    block.integer(WOTS_DIGIT_SUM as usize);
+    block.integer(WOTS_LEADING_ZERO_BITS);
+    block.integer(WOTS_COUNTER_BYTES);
+    block.integer(BUFF_BYTES);
+    let mut label = 0;
+    while label < PARAMETER_LABELS.len() {
+        block.label(PARAMETER_LABELS[label]);
+        label += 1;
+    }
+    assert!(block.len == PARAMETER_BLOCK_BYTES);
+    let mut at = 0;
+    while at < PARAMETER_BLOCK_BYTES {
+        assert!(
+            block.bytes[at] == PUBLISHED_PARAMETER_BLOCK[at],
+            "a parameter or label changed: that changes every key, see PUBLISHED_PARAMETER_BLOCK"
+        );
+        at += 1;
+    }
+    block.bytes
+};
+
+/// The parameter block as `docs/spec.md` publishes it. The Ledger signer pins the same bytes.
+/// Changing it on purpose means new keys for every input: update this copy, the Ledger copy,
+/// the specification and the vectors together.
+const PUBLISHED_PARAMETER_BLOCK: &[u8; PARAMETER_BLOCK_BYTES] = b"\
+    \x00\x00\x00\x14\
+    \x00\x00\x00\x12\
+    \x00\x00\x00\x0a\
+    \x00\x00\x00\x00\
+    \x00\x00\x00\x03\
+    \x00\x00\x00\x08\
+    \x00\x00\x00\x07\
+    \x00\x00\x00\x08\
+    \x00\x00\x00\x07\
+    \x00\x00\x00\x10\
+    \x00\x00\x00\x09\
+    \x00\x00\x00\x03\
+    \x00\x00\x00\x35\
+    \x00\x00\x00\xe8\
+    \x00\x00\x00\x01\
+    \x00\x00\x00\x04\
+    \x00\x00\x00\x30\
+    \x00\x00\x00\x14ZPQ-SHA2-160/FORS/v1\
+    \x00\x00\x00\x14ZPQ-SHA2-160/WOTS/v1\
+    \x00\x00\x00\x14ZPQ-SHA2-160/BUFF/v1\
+    \x00\x00\x00\x1bZPQ-SHA2-160/pruned-node/v3";
+
+struct BlockWriter {
+    bytes: [u8; PARAMETER_BLOCK_BYTES],
+    len: usize,
+}
+
+impl BlockWriter {
+    const fn integer(&mut self, value: usize) {
+        assert!(value <= u32::MAX as usize);
+        let bytes = (value as u32).to_be_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            self.bytes[self.len] = bytes[i];
+            self.len += 1;
+            i += 1;
+        }
+    }
+
+    const fn label(&mut self, label: &[u8]) {
+        self.integer(label.len());
+        let mut i = 0;
+        while i < label.len() {
+            self.bytes[self.len] = label[i];
+            self.len += 1;
+            i += 1;
+        }
+    }
+}
 
 const _: () = {
     let mut total = 0;
@@ -55,6 +202,7 @@ const _: () = {
     }
     assert!(total == TOTAL_HEIGHT);
     assert!(WOTS_CHAINS == 53);
+    assert!(PRUNED_POSITION_BITS == 0xFE00_8080);
     assert!(WOTS_DIGIT_SUM <= WOTS_CHAINS as u32 * WOTS_MAX_DIGIT);
     assert!(SIGNATURE_BYTES == 7860);
     // The message digest is one SHA-512 output.

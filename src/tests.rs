@@ -4,12 +4,16 @@
 //! test fails if they differ.
 use crate::hash::{fold_path, message_digest, Hashes, Position, Reader};
 use crate::params::{
-    FORS_PROOF_BYTES, FORS_TREES, HEIGHTS, N, PUBLIC_KEY_BYTES, SIGNATURE_BYTES, WOTS_BYTES,
-    WOTS_CHAINS, WOTS_COUNTER_BYTES, WOTS_DIGIT_SUM,
+    FORS_PROOF_BYTES, FORS_TREES, HEIGHTS, KEY_LABEL, LIVE_HEIGHTS, N, PARAMETER_BLOCK,
+    PUBLIC_KEY_BYTES, SIGNATURE_BYTES, WOTS_BYTES, WOTS_CHAINS, WOTS_COUNTER_BYTES, WOTS_DIGIT_SUM,
 };
+use crate::sign::derive_secrets;
 use crate::{fors, verify, wots, KeyMode, SigningKey};
-use sha2::{Digest, Sha256};
+use core::cell::Cell;
+use hmac::{Hmac, Mac};
+use sha2::{Digest, Sha256, Sha512};
 use std::{
+    collections::BTreeSet,
     env, format, fs,
     path::PathBuf,
     string::{String, ToString},
@@ -93,7 +97,7 @@ fn trace(public_key: &[u8; PUBLIC_KEY_BYTES], message: &[u8], signature: &[u8]) 
         digit_sums[layer] = wots::digit_sum(&digits);
         let leaf = wots::public_key_from_digits(&hashes, key, &digits, &mut signature);
         let path = signature.take(HEIGHTS[layer] * N);
-        let live_height = [7, 7, 9][layer];
+        let live_height = LIVE_HEIGHTS[layer];
         omitted_siblings.extend(path[live_height * N..].chunks_exact(N).map(hex));
         signed = fold_path(&hashes, leaf, key.leaf, path, |height, index| {
             key.tree_node(height, index)
@@ -326,13 +330,99 @@ fn cases() -> Vec<Case> {
         &message,
         &signature,
     );
+
+    // Pass over the smallest qualifying counter in the bottom layer and take the next one.
+    let passed_over = Cell::new(false);
+    let second_counter = signer.sign_with(&message, |at, clear, sum| {
+        clear && sum == WOTS_DIGIT_SUM && (at != 0 || passed_over.replace(true))
+    });
+    cases.push(Case {
+        name: SECOND_COUNTER_CASE,
+        comment: "Valid, and verifiers must accept it. Same key and message as \
+                  32-byte-message, but the bottom layer uses the second qualifying counter \
+                  instead of the smallest. Signers must never produce this: together with \
+                  32-byte-message it deliberately releases a second digit set from one \
+                  one-time key of a public test key.",
+        valid: true,
+        public_key,
+        message,
+        signature: second_counter.to_vec(),
+        seeds: None,
+    });
     cases
+}
+
+/// The valid case whose bottom layer uses a counter other than the smallest.
+const SECOND_COUNTER_CASE: &str = "second-counter-in-layer-0";
+
+/// For each layer, whether the signature's counter is the smallest that gives a zero leading
+/// bit and the required digit sum for the node signed there.
+fn smallest_counters(
+    public_key: &[u8; PUBLIC_KEY_BYTES],
+    message: &[u8],
+    signature: &[u8],
+) -> [bool; HEIGHTS.len()] {
+    let trace = trace(public_key, message, signature);
+    let hashes = Hashes::new(public_key[..N].try_into().unwrap());
+    let mut index = trace.hypertree_index;
+    core::array::from_fn(|layer| {
+        let key = Position::new(layer, index);
+        index = key.tree;
+        let signed = match layer {
+            0 => trace.fors_public_key,
+            _ => trace.layer_roots[layer - 1],
+        };
+        let qualifies = |counter: u32| {
+            let (clear, digits) = wots::digits(&hashes, key, &signed, &counter.to_be_bytes());
+            clear && wots::digit_sum(&digits) == WOTS_DIGIT_SUM
+        };
+        let counter = trace.counters[layer];
+        qualifies(counter) && !(0..counter).any(qualifies)
+    })
+}
+
+/// A custody key's signature at a position with bit 31 set. Setup runs once with the default
+/// number of workers and once on one thread, and both keys must sign identically.
+fn custody_case() -> Case {
+    let seeds = counting_seeds();
+    let custody = SigningKey::from_seeds(KeyMode::Custody, seeds[0], seeds[1], seeds[2]);
+    let public_key = custody.public_key();
+    let (message, signature) = (0u32..)
+        .find_map(|i| {
+            let message = fixture_message(i);
+            let signature = custody.sign(&message);
+            let info = trace(&public_key, &message, &signature);
+            (info.hypertree_index >= 1 << 31).then_some((message, signature))
+        })
+        .unwrap();
+    assert!(verify(&public_key, &message, &signature));
+    let serial = SigningKey::build(KeyMode::Custody, seeds[0], seeds[1], seeds[2], 1);
+    assert_eq!(serial.public_key(), public_key);
+    assert_eq!(serial.sign(&message), signature);
+    Case {
+        name: "custody-high-position",
+        comment: "Full top tree, position bit 31 set.",
+        valid: true,
+        public_key: public_key.to_vec(),
+        message,
+        signature: signature.to_vec(),
+        seeds: Some(seeds),
+    }
 }
 
 fn json(cases: &[Case]) -> String {
     let mut out = String::from("{\n  \"scheme\": \"ZPQ-SHA2-160\",\n");
     out += &format!("  \"public_key_bytes\": {PUBLIC_KEY_BYTES},\n");
-    out += &format!("  \"signature_bytes\": {SIGNATURE_BYTES},\n  \"cases\": [\n");
+    out += &format!("  \"signature_bytes\": {SIGNATURE_BYTES},\n");
+    out += &format!(
+        "  \"key_label\": \"{}\",\n",
+        core::str::from_utf8(KEY_LABEL).unwrap()
+    );
+    out += &format!("  \"parameter_block\": \"{}\",\n", hex(&PARAMETER_BLOCK));
+    out += &format!(
+        "  \"parameter_block_sha512\": \"{}\",\n  \"cases\": [\n",
+        hex(&Sha512::digest(PARAMETER_BLOCK))
+    );
     for (number, case) in cases.iter().enumerate() {
         let mut fields = vec![
             ("name", format!("\"{}\"", case.name)),
@@ -347,6 +437,11 @@ fn json(cases: &[Case]) -> String {
             let trace = trace(public_key, &case.message, &case.signature);
             let roots: Vec<_> = trace.layer_roots.iter().map(|r| hex(r)).collect();
             let custody = case.name == "custody-high-position";
+            let mode = if custody {
+                KeyMode::Custody
+            } else {
+                KeyMode::Regular
+            };
             fields.push((
                 "mode",
                 format!("\"{}\"", if custody { "custody" } else { "regular" }),
@@ -361,10 +456,13 @@ fn json(cases: &[Case]) -> String {
                 "buff_digest",
                 format!("\"{}\"", hex(&case.signature[SIGNATURE_BYTES - 48..])),
             ));
+            let (derived_sk_seed, derived_sk_prf) = derive_secrets(sk_seed, sk_prf, mode);
             fields.extend([
                 ("sk_seed", format!("\"{}\"", hex(&sk_seed))),
                 ("sk_prf", format!("\"{}\"", hex(&sk_prf))),
                 ("pk_seed", format!("\"{}\"", hex(&pk_seed))),
+                ("derived_sk_seed", format!("\"{}\"", hex(&derived_sk_seed))),
+                ("derived_sk_prf", format!("\"{}\"", hex(&derived_sk_prf))),
                 ("fors_leaves", format!("{:?}", trace.fors_leaves)),
                 ("hypertree_index", trace.hypertree_index.to_string()),
                 (
@@ -399,30 +497,7 @@ fn vector_files() -> Vec<(String, Vec<u8>)> {
     }
     files.push(("SHA256SUMS".to_string(), sums.into_bytes()));
     let mut cases = cases();
-    let seeds = counting_seeds();
-    let custody = SigningKey::from_seeds(KeyMode::Custody, seeds[0], seeds[1], seeds[2]);
-    let public_key = custody.public_key();
-    let (message, signature) = (0u32..)
-        .find_map(|i| {
-            let message = fixture_message(i);
-            let signature = custody.sign(&message);
-            let info = trace(&public_key, &message, &signature);
-            (info.hypertree_index >= 1 << 31).then_some((message, signature))
-        })
-        .unwrap();
-    assert!(verify(&public_key, &message, &signature));
-    let serial = SigningKey::build(KeyMode::Custody, seeds[0], seeds[1], seeds[2], 1);
-    assert_eq!(serial.public_key(), public_key);
-    assert_eq!(serial.sign(&message), signature);
-    cases.push(Case {
-        name: "custody-high-position",
-        comment: "Full top tree, position bit 31 set.",
-        valid: true,
-        public_key: public_key.to_vec(),
-        message,
-        signature: signature.to_vec(),
-        seeds: Some(seeds),
-    });
+    cases.push(custody_case());
     files.push(("kat.json".to_string(), json(&cases).into_bytes()));
     files
 }
@@ -487,6 +562,58 @@ fn each_rule_case_breaks_only_its_rule() {
         assert_eq!(trace.digit_sums, [WOTS_DIGIT_SUM; HEIGHTS.len()]);
         assert_eq!(trace.leading_zero, core::array::from_fn(|at| at != layer));
     }
+
+    // The second-counter case differs from the honest signature of the same message only in
+    // the bottom layer's counter and chain values, so it releases a second digit set from the
+    // same one-time key for the same signed node.
+    let find = |name: &str| cases.iter().find(|case| case.name == name).unwrap();
+    let (bent, honest) = (find(SECOND_COUNTER_CASE), find("32-byte-message"));
+    assert!(bent.valid);
+    assert_eq!(
+        (&bent.public_key, &bent.message),
+        (&honest.public_key, &honest.message)
+    );
+    let public_key: &[u8; PUBLIC_KEY_BYTES] = bent.public_key.as_slice().try_into().unwrap();
+    assert_eq!(
+        smallest_counters(public_key, &bent.message, &bent.signature),
+        [false, true, true]
+    );
+    let (bent_trace, honest_trace) = (
+        trace(public_key, &bent.message, &bent.signature),
+        trace(public_key, &honest.message, &honest.signature),
+    );
+    assert!(bent_trace.counters[0] > honest_trace.counters[0]);
+    assert_eq!(bent_trace.counters[1..], honest_trace.counters[1..]);
+    assert_eq!(bent_trace.fors_public_key, honest_trace.fors_public_key);
+    assert_eq!(bent_trace.layer_roots, honest_trace.layer_roots);
+    let differing: Vec<usize> = (0..SIGNATURE_BYTES)
+        .filter(|&at| bent.signature[at] != honest.signature[at])
+        .collect();
+    let first_wots = N + FORS_TREES * FORS_PROOF_BYTES;
+    assert!(differing
+        .iter()
+        .all(|&at| (first_wots..first_wots + WOTS_BYTES).contains(&at)));
+}
+
+/// Every one-time key signs one fixed node, so it stays safe only if every signature through it
+/// uses the same counter. The honest signer must emit the smallest qualifying counter.
+#[test]
+fn honest_signers_use_the_smallest_counter_in_every_layer() {
+    let mut honest: Vec<Case> = cases()
+        .into_iter()
+        .filter(|case| case.seeds.is_some())
+        .collect();
+    honest.push(custody_case());
+    assert!(honest.len() >= 5);
+    for case in honest {
+        let public_key = case.public_key.as_slice().try_into().unwrap();
+        assert_eq!(
+            smallest_counters(public_key, &case.message, &case.signature),
+            [true; HEIGHTS.len()],
+            "{}",
+            case.name
+        );
+    }
 }
 
 #[test]
@@ -501,6 +628,11 @@ fn signs_and_verifies_messages_of_many_lengths() {
         assert!(
             signature == signer.sign(&message),
             "signing is deterministic"
+        );
+        assert_eq!(
+            smallest_counters(&public_key, &message, &signature),
+            [true; HEIGHTS.len()],
+            "length {length}"
         );
         let mut longer = message.clone();
         longer.push(0);
@@ -527,4 +659,75 @@ fn digits_skip_exactly_the_leading_bit() {
         assert_eq!(digits[0], (digest[0] as u32 >> 4) & 7);
         assert_eq!(digits[WOTS_CHAINS - 1], digest[N - 1] as u32 & 7);
     }
+}
+
+/// Key derivation hashes the parameter block, and the specification publishes that hash.
+/// Changing a parameter or label on purpose changes every key: update the specification, the
+/// Ledger signer's copy of the block and the vectors with it.
+#[test]
+fn key_derivation_binds_the_published_parameter_block() {
+    assert_eq!(
+        hex(&Sha512::digest(PARAMETER_BLOCK)),
+        "6633aeae9bf857524b6fa4c9f93673e032141b362974e56620390aedc9e7f545\
+         a0ea9b3548dc5d2d638aaaac2f396e6b9bb2bc26d53098994f31b4e5ac48c560"
+    );
+    let (first, second) = ([9; N], [10; N]);
+    let mut secrets = Vec::new();
+    for mode in [KeyMode::Regular, KeyMode::Custody] {
+        let derived = derive_secrets(first, second, mode);
+        for (role, secret) in [(0, derived.0), (1, derived.1)] {
+            // The HMAC key and message exactly as the specification lays them out.
+            let key = [first, second].concat();
+            let mut message = b"ZPQ-SHA2-160/key/v2".to_vec();
+            message.extend([mode as u8, role]);
+            message.extend(Sha512::digest(PARAMETER_BLOCK));
+            assert_eq!((key.len(), message.len()), (40, 85));
+            let mut mac = Hmac::<Sha512>::new_from_slice(&key).unwrap();
+            mac.update(&message);
+            assert_eq!(secret[..], mac.finalize().into_bytes()[..N]);
+            secrets.push(secret);
+        }
+    }
+    secrets.sort();
+    secrets.dedup();
+    assert_eq!(secrets.len(), 4, "every mode and role gives its own secret");
+}
+
+/// In a regular key every one-time secret comes from SK.seed, but the derived siblings, and so
+/// the roots that the upper one-time keys sign, come from SK.prf. If each secret came from only
+/// one input, reusing a first input with another second input would make the same one-time keys
+/// sign different roots. Both inputs enter both secrets, so changing either one changes them all.
+#[test]
+fn changing_either_secret_input_changes_every_one_time_key() {
+    let [first, second, public] = counting_seeds();
+    let other = [0x55; N];
+    let regular = |first, second| SigningKey::from_seeds(KeyMode::Regular, first, second, public);
+    let base = regular(first, second);
+    let base_leaves: BTreeSet<_> = base.top_levels()[0].iter().collect();
+    assert_eq!(base_leaves.len(), 1 << LIVE_HEIGHTS[HEIGHTS.len() - 1]);
+
+    // Same first input and public seed, another second input.
+    let (sk_seed, _) = derive_secrets(first, second, KeyMode::Regular);
+    let (other_sk_seed, _) = derive_secrets(first, other, KeyMode::Regular);
+    assert_ne!(sk_seed, other_sk_seed);
+    let new_second = regular(first, other);
+    assert!(new_second.top_levels()[0]
+        .iter()
+        .all(|leaf| !base_leaves.contains(leaf)));
+
+    // Same second input and public seed, another first input.
+    let (_, sk_prf) = derive_secrets(first, second, KeyMode::Regular);
+    let (_, other_sk_prf) = derive_secrets(other, second, KeyMode::Regular);
+    assert_ne!(sk_prf, other_sk_prf);
+    let new_first = regular(other, second);
+    for height in LIVE_HEIGHTS[HEIGHTS.len() - 1]..HEIGHTS[HEIGHTS.len() - 1] {
+        assert_ne!(
+            new_first.top_levels()[height][1],
+            base.top_levels()[height][1],
+            "derived sibling at height {height}"
+        );
+    }
+    assert!(new_first.top_levels()[0]
+        .iter()
+        .all(|leaf| !base_leaves.contains(leaf)));
 }
