@@ -1,6 +1,8 @@
-# ZPQ-SHA2-160
+# Bonsai
 
-An experimental post-quantum signature scheme proposed for Zcash transparent outputs. The name stands for Zcash post-quantum, SHA-2, 160-bit hashes.
+<img src="docs/bonsai.svg" alt="Bonsai tree" width="96">
+
+Bonsai is an experimental post-quantum signature scheme for Zcash transparent outputs. Its technical identifier is `ZPQ-SHA2-160`. [Explore the construction and parameter choices](https://bonsai.valargroup.dev/#why).
 
 A public key is **40 bytes** and a signature is **7,860 bytes**, including a 48-byte SHA-384 binding between the public key and the message. A hardware wallet prepares 512 one-time keys. A custody signer prepares 65,536 to support a longer signing lifetime. Both produce signatures for the same verifier.
 
@@ -56,4 +58,4 @@ The Rust tests check that the files under `vectors/` are exactly what the refere
 - [Ledger research signer](docs/ledger.md): build the firmware and reproduce a vector in the emulator.
 - [Measurements](docs/measurements.md): what was timed on a device, and on which version of the scheme.
 - [Sources and licences](docs/credits.md).
-- [Parameter study](https://pq-transparent.valargroup.dev/): why these parameters.
+- [Parameter study](https://bonsai.valargroup.dev/): why these parameters.

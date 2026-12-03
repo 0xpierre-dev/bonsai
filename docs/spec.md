@@ -1,6 +1,6 @@
-# ZPQ-SHA2-160 specification
+# Bonsai specification
 
-ZPQ-SHA2-160 is an experimental hash-based signature scheme proposed for Zcash transparent outputs. It uses the FORS and XMSS constructions of [FIPS 205](https://csrc.nist.gov/pubs/fips/205/final), fixed-sum one-time signatures and an outer SHA-384 signature binding. The [security notes](security.md) describe the assumptions and modeled signing budgets.
+Bonsai (ZPQ-SHA2-160) is an experimental hash-based signature scheme proposed for Zcash transparent outputs. It uses the FORS and XMSS constructions of [FIPS 205](https://csrc.nist.gov/pubs/fips/205/final), fixed-sum one-time signatures and an outer SHA-384 signature binding. The [security notes](security.md) describe the assumptions and modeled signing budgets.
 
 ## 1. Structure
 

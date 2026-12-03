@@ -5,7 +5,7 @@ edition = "2021"
 rust-version = "1.87"
 license = "Apache-2.0"
 publish = false
-description = "ZPQ-SHA2-160, an experimental hash-based signature scheme for Zcash transparent outputs"
+description = "Bonsai (ZPQ-SHA2-160), an experimental hash-based signature scheme for Zcash transparent outputs"
 
 [features]
 default = ["std"]
