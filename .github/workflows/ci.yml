@@ -33,7 +33,7 @@ jobs:
         run: cargo +1.87 check --locked --all-targets
       - name: Python verifier agrees on every vector
         working-directory: host
-        run: python3 -m unittest test_vectors test_transport
+        run: python3 -m unittest test_vectors test_transport test_fors_keys
 
   firmware:
     name: Firmware matches the reference signer

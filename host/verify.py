@@ -4,17 +4,16 @@ import struct
 
 NODE_BYTES = 20
 HEIGHTS = (16, 8, 8)  # Top first.
-MESSAGE_LABEL = b"ZPQ-SHA2-160/FORS/v1"
+MESSAGE_LABEL = b"ZPQ-SHA2-160/FORS/v4"
+DIGEST_LABEL = b"ZPQ-SHA2-160/DGST/v1"
 WOTS_LABEL = b"ZPQ-SHA2-160/WOTS/v1"
-BUFF_LABEL = b"ZPQ-SHA2-160/BUFF/v1"
 WOTS_CHAINS = 53        # Base-8 digits of a 160-bit hash, after the required leading zero bit.
 WOTS_DIGIT_SUM = 232    # Required sum of those digits, which replaces a checksum.
 WOTS_COUNTER_BYTES = 4
 WOTS_BYTES = WOTS_COUNTER_BYTES + WOTS_CHAINS * NODE_BYTES
-SIGNATURE_BYTES = 7860
+SIGNATURE_BYTES = 7812
 FORS_HEIGHT = 10
 FORS_TREES = 18
-BUFF_BYTES = 48
 
 def address(layer, tree, kind, first=0, second=0, third=0):
     return struct.pack(">BQBIII", layer, tree, kind, first, second, third)
@@ -37,14 +36,17 @@ def tree_hashes(seed_bytes):
             seeded_hash(seed_bytes, hashlib.sha512, 128))
 
 
-def binding_digest(public_key, message):
-    return hashlib.sha384(BUFF_LABEL + public_key + message).digest()
+def message_hash(randomizer, public_key, message):
+    """D, after the first stage I. Each stage starts with its own label; only I takes the message."""
+    first_stage = hashlib.sha512(MESSAGE_LABEL + randomizer + public_key + message).digest()
+    return hashlib.sha512(DIGEST_LABEL + randomizer + public_key[:NODE_BYTES] + first_stage
+                          + bytes(4)).digest()
 
 
 def message_digest(randomizer, public_key, message):
-    inner = hashlib.sha512(randomizer + public_key + MESSAGE_LABEL + message).digest()
-    block = hashlib.sha512(randomizer + public_key[:NODE_BYTES] + inner + bytes(4)).digest()
-    return int.from_bytes(block, "big") >> (512 - (FORS_HEIGHT * FORS_TREES + sum(HEIGHTS)))
+    """The FORS indices and the position, as the leading bits of D."""
+    digest = message_hash(randomizer, public_key, message)
+    return int.from_bytes(digest, "big") >> (512 - (FORS_HEIGHT * FORS_TREES + sum(HEIGHTS)))
 
 
 def chain(hash256, layer, tree, leaf, chain_index, value, start, end):
@@ -68,10 +70,7 @@ def verify(public_key, message, signature):
         return False
     pk_seed, root = public_key[:NODE_BYTES], public_key[NODE_BYTES:]
     hash256, hash512 = tree_hashes(pk_seed)
-    binding = binding_digest(public_key, message)
-    if signature[-BUFF_BYTES:] != binding:
-        return False
-    digest = message_digest(signature[:NODE_BYTES], public_key, binding)
+    digest = message_digest(signature[:NODE_BYTES], public_key, message)
     heights = HEIGHTS
     height = sum(heights)
     fors_height = FORS_HEIGHT
@@ -118,4 +117,4 @@ def verify(public_key, message, signature):
             leaf >>= 1
             value = hash512(address(layer, tree, 2, 0, height, leaf), pair)
         index = tree
-    return value == root and at == len(signature) - BUFF_BYTES
+    return value == root and at == len(signature)

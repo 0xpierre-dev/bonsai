@@ -32,15 +32,16 @@ const WOTS_STEPS: u32 = 7;
 const WOTS_DIGIT_SUM: u32 = 232;
 const WOTS_COUNTER_BYTES: usize = 4;
 const WOTS_BYTES: usize = WOTS_COUNTER_BYTES + WOTS_CHAINS * N;
-const BUFF_BYTES: usize = 48;
+/// Bytes of every message the fixture signs.
+const MESSAGE_BYTES: usize = 36;
 pub const MAX_PIECE_BYTES: usize = WOTS_BYTES;
-const MESSAGE_LABEL: &[u8] = b"ZPQ-SHA2-160/FORS/v1";
+const MESSAGE_LABEL: &[u8] = b"ZPQ-SHA2-160/FORS/v4";
+const DIGEST_LABEL: &[u8] = b"ZPQ-SHA2-160/DGST/v1";
 const WOTS_LABEL: &[u8] = b"ZPQ-SHA2-160/WOTS/v1";
-const BUFF_LABEL: &[u8] = b"ZPQ-SHA2-160/BUFF/v1";
 const PRUNED_NODE_LABEL: &[u8] = b"ZPQ-SHA2-160/pruned-node/v3";
 /// Label of the secret seed derivation. Its version changes with any change to the
 /// construction that [`PARAMETER_BLOCK`] does not describe.
-const KEY_LABEL: &[u8] = b"ZPQ-SHA2-160/key/v2";
+const KEY_LABEL: &[u8] = b"ZPQ-SHA2-160/key/v4";
 
 /// Position bits a randomizer must leave zero: in each layer, the bits that would select a
 /// leaf outside the live subtree.
@@ -71,9 +72,9 @@ const _: () = {
 };
 
 /// The labels in [`PARAMETER_BLOCK`], in order.
-const PARAMETER_LABELS: [&[u8]; 4] = [MESSAGE_LABEL, WOTS_LABEL, BUFF_LABEL, PRUNED_NODE_LABEL];
+const PARAMETER_LABELS: [&[u8]; 4] = [MESSAGE_LABEL, DIGEST_LABEL, WOTS_LABEL, PRUNED_NODE_LABEL];
 const PARAMETER_BLOCK_BYTES: usize = {
-    let mut bytes = 4 * (5 + 2 * HEIGHTS.len() + 6);
+    let mut bytes = 4 * (5 + 2 * HEIGHTS.len() + 5);
     let mut label = 0;
     while label < PARAMETER_LABELS.len() {
         bytes += 4 + PARAMETER_LABELS[label].len();
@@ -106,7 +107,6 @@ const PARAMETER_BLOCK: [u8; PARAMETER_BLOCK_BYTES] = {
     block.integer(WOTS_DIGIT_SUM);
     block.integer(WOTS_LEADING_ZERO_BITS);
     block.integer(WOTS_COUNTER_BYTES as u32);
-    block.integer(BUFF_BYTES as u32);
     let mut label = 0;
     while label < PARAMETER_LABELS.len() {
         block.label(PARAMETER_LABELS[label]);
@@ -140,10 +140,9 @@ const PUBLISHED_PARAMETER_BLOCK: &[u8; PARAMETER_BLOCK_BYTES] = b"\
     \x00\x00\x00\xe8\
     \x00\x00\x00\x01\
     \x00\x00\x00\x04\
-    \x00\x00\x00\x30\
-    \x00\x00\x00\x14ZPQ-SHA2-160/FORS/v1\
+    \x00\x00\x00\x14ZPQ-SHA2-160/FORS/v4\
+    \x00\x00\x00\x14ZPQ-SHA2-160/DGST/v1\
     \x00\x00\x00\x14ZPQ-SHA2-160/WOTS/v1\
-    \x00\x00\x00\x14ZPQ-SHA2-160/BUFF/v1\
     \x00\x00\x00\x1bZPQ-SHA2-160/pruned-node/v3";
 
 struct BlockWriter {
@@ -267,7 +266,6 @@ pub struct Key {
 
 /// A signature in progress that must receive the selected top authentication path.
 pub struct Stream {
-    buff: [u8; 48],
     randomizer: Node,
     digest: [u8; 31],
     address: u32,
@@ -420,15 +418,9 @@ impl Key {
     }
 
     /// Searches randomizers from counter zero for a position in the live subtree.
-    pub fn start(&self, message: &[u8; 36]) -> Option<Stream> {
-        let buff = sha2::Sha384::new()
-            .chain_update(BUFF_LABEL)
-            .chain_update(self.public_key())
-            .chain_update(message)
-            .finalize()
-            .into();
-        let mut hmac = fixed_sha512::HmacBlocks::new(self, &buff);
-        let mut hash = fixed_sha512::PublicBlocks::new(self, &buff);
+    pub fn start(&self, message: &[u8; MESSAGE_BYTES]) -> Option<Stream> {
+        let mut hmac = fixed_sha512::HmacBlocks::new(self, message);
+        let mut hash = fixed_sha512::PublicBlocks::new(self, message);
         let fors_bits = FORS_TREES * FORS_HEIGHT as usize;
         for counter in 0..=u32::MAX {
             let randomizer = hmac.candidate(counter.to_be_bytes());
@@ -438,7 +430,6 @@ impl Key {
                 continue;
             }
             return Some(Stream {
-                buff,
                 randomizer,
                 address,
                 digest,
@@ -600,14 +591,8 @@ impl Stream {
         if !self.path_accepted {
             return None;
         }
-        // The binding digest follows the final XMSS path.
-        let trailer = 1 + FORS_TREES + 2 * HEIGHTS.len();
-        if self.piece == trailer {
-            out[..self.buff.len()].copy_from_slice(&self.buff);
-            self.piece += 1;
-            return Some(self.buff.len());
-        }
-        if self.piece > trailer {
+        // The randomizer, the FORS proofs, then a one-time signature and a path per layer.
+        if self.piece >= 1 + FORS_TREES + 2 * HEIGHTS.len() {
             return Some(0);
         }
         let size = if self.piece == 0 {

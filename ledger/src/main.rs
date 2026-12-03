@@ -87,7 +87,7 @@ fn home() -> NbglHomeAndSettings {
         NbglGlyph::from_include(include_gif!("glyphs/home_nano_nbgl.png", NBGL));
 
     NbglHomeAndSettings::new().glyph(&GLYPH).infos(
-        "ZPQ 7860 Test",
+        "ZPQ 7812 Test",
         env!("CARGO_PKG_VERSION"),
         "Valar Group",
     )

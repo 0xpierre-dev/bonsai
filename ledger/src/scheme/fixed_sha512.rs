@@ -63,6 +63,12 @@ fn padded(length: usize, prior: usize) -> Block {
     block
 }
 
+/// Bytes of the HMAC message before the message itself: public seed, label.
+const HMAC_PREFIX: usize = N + MESSAGE_LABEL.len();
+const COUNTER_OFFSET: usize = HMAC_PREFIX + MESSAGE_BYTES;
+/// The fixture message, the counter and the padding fit in one block after the HMAC key block.
+const _: () = assert!(COUNTER_OFFSET + 4 + 17 <= 128);
+
 pub(super) struct HmacBlocks {
     inner: State,
     outer: State,
@@ -71,30 +77,32 @@ pub(super) struct HmacBlocks {
 }
 
 impl HmacBlocks {
-    pub(super) fn new(key: &Key, msg: &[u8; 48]) -> Self {
+    pub(super) fn new(
+        key: &Key,
+        message: &[u8; MESSAGE_BYTES],
+    ) -> Self {
         let mut ipad = Aligned([0x36; 128]);
         let mut opad = Aligned([0x5c; 128]);
         for (i, &byte) in key.sk_prf.0.iter().enumerate() {
             ipad.0[i] ^= byte;
             opad.0[i] ^= byte;
         }
-        let offset = N + MESSAGE_LABEL.len();
-        let mut counter = padded(offset + 48 + 4, 128);
-        counter.0[..N].copy_from_slice(key.pk_seed.as_ref());
-        counter.0[N..offset].copy_from_slice(MESSAGE_LABEL);
-        counter.0[offset..offset + 48].copy_from_slice(msg);
+        let mut first = padded(COUNTER_OFFSET + 4, 128);
+        first.0[..N].copy_from_slice(key.pk_seed.as_ref());
+        first.0[N..HMAC_PREFIX].copy_from_slice(MESSAGE_LABEL);
+        first.0[HMAC_PREFIX..COUNTER_OFFSET].copy_from_slice(message);
         Self {
             inner: compress(initial(), &ipad),
             outer: compress(initial(), &opad),
-            counter,
+            counter: first,
             digest: padded(64, 128),
         }
     }
 
     pub(super) fn candidate(&mut self, value: [u8; 4]) -> Node {
-        let offset = N + MESSAGE_LABEL.len() + 48;
-        self.counter.0[offset..offset + 4].copy_from_slice(&value);
-        self.digest.0[..64].copy_from_slice(&compress(self.inner.clone(), &self.counter).0);
+        self.counter.0[COUNTER_OFFSET..COUNTER_OFFSET + 4].copy_from_slice(&value);
+        let inner = compress(self.inner.clone(), &self.counter);
+        self.digest.0[..64].copy_from_slice(&inner.0);
         Array(
             compress(self.outer.clone(), &self.digest).0[..N]
                 .try_into()
@@ -103,46 +111,91 @@ impl HmacBlocks {
     }
 }
 
-/// The message hash. Its first block holds the whole 128-byte input; the padding
-/// marker and length occupy the second block, so its schedule is a constant.
+/// Bytes of the first digest stage: label, randomizer, public key, message.
+const FIRST_STAGE_BYTES: usize = MESSAGE_LABEL.len() + 3 * N + MESSAGE_BYTES;
+/// Bytes of the second digest stage: label, randomizer, public seed, first stage, four zeros.
+const SECOND_STAGE_BYTES: usize = DIGEST_LABEL.len() + 2 * N + 64 + 4;
+/// The first stage fits in one block, but its padding does not: the length spills into a second.
+const _: () = assert!(FIRST_STAGE_BYTES < 128 && FIRST_STAGE_BYTES + 17 > 128);
+const _: () = assert!(SECOND_STAGE_BYTES == 128);
+const _: () = assert!(MESSAGE_LABEL.len() == DIGEST_LABEL.len());
+
+/// The schedule of the block that ends the first stage: zeros, then the input length.
+static FIRST_STAGE_LENGTH_ROUNDS: [u64; 80] = length_rounds(FIRST_STAGE_BYTES as u16);
+
+/// The message digest. Both stages span two blocks, and only the first block of each holds the
+/// randomizer. The second block of each holds no input, only padding, so its schedule is a
+/// constant.
 pub(super) struct PublicBlocks {
-    message: Block,
-    mgf: Block,
+    first: Block,
+    second: Block,
 }
 
-/// Bytes hashed by the inner message hash: randomizer, public key, label, message.
-const PUBLIC_BYTES: usize = 3 * N + MESSAGE_LABEL.len() + 48;
-
 impl PublicBlocks {
-    pub(super) fn new(key: &Key, msg: &[u8; 48]) -> Self {
-        let offset = 3 * N + MESSAGE_LABEL.len();
-        let mut message = Aligned([0; 128]);
-        message.0[N..2 * N].copy_from_slice(key.pk_seed.as_ref());
-        message.0[2 * N..3 * N].copy_from_slice(&key.root);
-        message.0[3 * N..offset].copy_from_slice(MESSAGE_LABEL);
-        message.0[offset..PUBLIC_BYTES].copy_from_slice(msg);
-        debug_assert_eq!(PUBLIC_BYTES, 128);
-        let mut mgf = padded(2 * N + 64 + 4, 0);
-        mgf.0[N..2 * N].copy_from_slice(key.pk_seed.as_ref());
-        Self { message, mgf }
+    pub(super) fn new(
+        key: &Key,
+        message: &[u8; MESSAGE_BYTES],
+    ) -> Self {
+        let label = MESSAGE_LABEL.len();
+        let mut first = Aligned([0; 128]);
+        first.0[..label].copy_from_slice(MESSAGE_LABEL);
+        first.0[label + N..label + 2 * N].copy_from_slice(key.pk_seed.as_ref());
+        first.0[label + 2 * N..label + 3 * N].copy_from_slice(&key.root);
+        first.0[label + 3 * N..FIRST_STAGE_BYTES].copy_from_slice(message);
+        first.0[FIRST_STAGE_BYTES] = 0x80;
+        let mut second = Aligned([0; 128]);
+        second.0[..label].copy_from_slice(DIGEST_LABEL);
+        second.0[label + N..label + 2 * N].copy_from_slice(key.pk_seed.as_ref());
+        Self { first, second }
     }
 
     pub(super) fn digest(&mut self, r: &Node) -> [u8; 31] {
-        self.message.0[..N].copy_from_slice(r);
-        self.mgf.0[..N].copy_from_slice(r);
-        let inner = finish_constant_block(compress(initial(), &self.message));
-        self.mgf.0[2 * N..2 * N + 64].copy_from_slice(&inner.0);
-        compress(initial(), &self.mgf).0[..31].try_into().unwrap()
+        let label = MESSAGE_LABEL.len();
+        self.first.0[label..label + N].copy_from_slice(r);
+        self.second.0[label..label + N].copy_from_slice(r);
+        let inner = finish_block(compress(initial(), &self.first), &FIRST_STAGE_LENGTH_ROUNDS);
+        self.second.0[label + 2 * N..label + 2 * N + 64].copy_from_slice(&inner.0);
+        let digest = finish_block(compress(initial(), &self.second), &PADDING_ROUNDS);
+        digest.0[..31].try_into().unwrap()
     }
 }
 
-const fn public_final_schedule() -> [u64; 80] {
+/// The schedule of the block that pads an input of exactly one block.
+static PADDING_ROUNDS: [u64; 80] = padding_rounds(128);
+
+/// The schedule of a final block holding only the input length, for an input whose `0x80` pad
+/// byte ended the block before.
+const fn length_rounds(input_bytes: u16) -> [u64; 80] {
+    let mut block = [0; 128];
+    let bits = (input_bytes * 8).to_be_bytes();
+    block[126] = bits[0];
+    block[127] = bits[1];
+    schedule(&block)
+}
+
+const fn padding_rounds(input_bytes: u16) -> [u64; 80] {
+    let mut block = [0; 128];
+    block[0] = 0x80;
+    let bits = (input_bytes * 8).to_be_bytes();
+    block[126] = bits[0];
+    block[127] = bits[1];
+    schedule(&block)
+}
+
+/// The message schedule of one block with the round constants added, for [`finish_block`].
+const fn schedule(block: &[u8; 128]) -> [u64; 80] {
     let mut words = [0u64; 80];
-    // The inner input fills exactly one block.
-    assert!(PUBLIC_BYTES == 128);
-    words[0] = 1 << 63;
-    words[15] = (PUBLIC_BYTES * 8) as u64;
-    let mut i = 16;
+    let mut i = 0;
+    while i < 16 {
+        let mut word = 0u64;
+        let mut byte = 0;
+        while byte < 8 {
+            word = (word << 8) | block[8 * i + byte] as u64;
+            byte += 1;
+        }
+        words[i] = word;
+        i += 1;
+    }
     while i < 80 {
         let x = words[i - 15];
         let y = words[i - 2];
@@ -162,13 +215,12 @@ const fn public_final_schedule() -> [u64; 80] {
     words
 }
 
-static PUBLIC_ROUNDS: [u64; 80] = public_final_schedule();
-
-fn finish_constant_block(input: State) -> State {
+/// Compresses a block whose [`schedule`] is already known.
+fn finish_block(input: State, rounds: &[u64; 80]) -> State {
     let old: [u64; 8] =
         core::array::from_fn(|i| u64::from_be_bytes(input.0[i * 8..i * 8 + 8].try_into().unwrap()));
     let mut v = old;
-    for word in PUBLIC_ROUNDS.iter().copied() {
+    for word in rounds.iter().copied() {
         let [a, b, c, d, e, f, g, h] = v;
         let s1 = e.rotate_right(14) ^ e.rotate_right(18) ^ e.rotate_right(41);
         let t1 = h

@@ -3,7 +3,7 @@ import argparse
 from pathlib import Path
 from transport import ApduError, App, HidTransport, SpeculosTransport
 from verify import (FORS_HEIGHT, FORS_TREES, HEIGHTS, NODE_BYTES, SIGNATURE_BYTES, WOTS_BYTES, address,
-                    binding_digest, message_digest, tree_hashes, verify)
+                    message_digest, tree_hashes, verify)
 
 FORS_END = NODE_BYTES + FORS_TREES * (1 + FORS_HEIGHT) * NODE_BYTES
 TOP_LAYER = len(HEIGHTS) - 1
@@ -82,7 +82,7 @@ def sign(app, pk, top, cache, number):
     for offset in range(0, len(path), 240):
         app.send(0x26, p1=int(offset + 240 < len(path)), data=path[offset:offset + 240])
     drain(20)
-    index = message_digest(bytes(signature), pk, binding_digest(pk, message)) & ((1 << sum(HEIGHTS)) - 1)
+    index = message_digest(bytes(signature), pk, message) & ((1 << sum(HEIGHTS)) - 1)
     if selected != index >> sum(HEIGHTS[1:]):
         raise ValueError("selected leaf differs from message digest")
     drain(FORS_END)

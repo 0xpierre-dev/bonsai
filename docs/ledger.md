@@ -1,6 +1,6 @@
 # Ledger Nano S Plus research signer
 
-The regular-mode fixture app, `ZPQ 7860 Test`, computes the SHA-384 binding on the device and signs numbered test messages with seeds that anyone can compute. It never derives a wallet key and asks the device for no curve or derivation path. All examples use test key number zero.
+The regular-mode fixture app, `ZPQ 7812 Test`, signs numbered test messages with seeds that anyone can compute. It never derives a wallet key and asks the device for no curve or derivation path. All examples use test key number zero.
 
 For a reproducible application hash, use a fresh checkout or move an existing `ledger/target/` aside before building. The SDK can reuse the app name from an earlier build in that directory. From the repository root, with Docker running and network access to GitHub Container Registry, GitHub and crates.io:
 
@@ -9,7 +9,7 @@ For a reproducible application hash, use a fresh checkout or move an existing `l
 cat ledger/target/nanosplus/release/zpq-fixture.sha256
 ```
 
-The application measured on a device had hash `a3746593ab5810418d4bed620473bd83a0674d3f58a11fe2ce68333d7e6195fe`. It was built at commit 9458f21 with the previous key derivation, so it signs with different keys from the current vectors. A fresh build of the current tree in the pinned image gave `49f9025d6c8da3b05549bbf1f3ea9b7bb5b3a6124bab23a355481604582e5fad`. That build has run in Speculos but not on a device.
+The application measured on a device had hash `a3746593ab5810418d4bed620473bd83a0674d3f58a11fe2ce68333d7e6195fe`. It was built at commit 9458f21 with the previous key derivation and message hash, so it signs with different keys and produces 7,860-byte signatures that the current verifier rejects. A build of the current tree in the pinned image gave `1977cc2c87b4d190405ec938d35e083509145c7793f5dfc05c8af3b36ab0f509`. That build has run in Speculos, where it reproduced all ten fixture signatures, but not on a device.
 
 The script builds the locked Rust crate with the pinned Ledger image and SDK. It fetches two assembly sources by revision, checks their SHA-256 digests, and checks the transformed SHA-512 input before compiling. Build inputs and firmware outputs live under `ledger/target/`. The ELF is `ledger/target/nanosplus/release/zpq-fixture`. Keep linked images local until the permissions described in [credits](credits.md) are settled.
 

@@ -14,7 +14,7 @@ sha2 = { version = "0.10", default-features = false }
 hmac = "0.12"
 
 [package.metadata.ledger]
-name = "ZPQ 7860 Test"
+name = "ZPQ 7812 Test"
 # The app derives no keys from the device seed, so it asks for no curve and no path.
 curve = []
 flags = "0"

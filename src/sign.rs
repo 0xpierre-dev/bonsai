@@ -3,9 +3,7 @@
 //! Signing is deterministic: the same key and message always give the same signature. The
 //! signer retains its prepared top tree and rebuilds the selected lower trees. It wipes its seeds on
 //! drop but is not hardened against side channels or fault injection.
-use crate::hash::{
-    binding_digest, message_digest, Address, Hashes, Kind, MessageDigest, Node, Position,
-};
+use crate::hash::{message_digest, Address, Hashes, Kind, MessageDigest, Node, Position};
 use crate::params::{
     FORS_HEIGHT, FORS_TREES, HEIGHTS, KEY_LABEL, LIVE_HEIGHTS, MESSAGE_LABEL, N, PARAMETER_BLOCK,
     PRUNED_NODE_LABEL, PRUNED_POSITION_BITS, PUBLIC_KEY_BYTES, SIGNATURE_BYTES, WOTS_CHAINS,
@@ -65,7 +63,8 @@ pub struct SigningKey {
 
 impl SigningKey {
     /// Derives the key from its three seeds. `sk_seed` and `sk_prf` are secret and together
-    /// derive every secret value and randomizer. `pk_seed` is public.
+    /// derive every secret value and randomizer. Choose a fresh uniform `pk_seed` for each
+    /// key, or derive it with a keyed pseudorandom function on a path unique to that key.
     ///
     /// Regular setup builds 512 leaves. Custody setup distributes the full top
     /// tree across available CPUs when built with the default standard-library support.
@@ -107,7 +106,8 @@ impl SigningKey {
         self.public_key
     }
 
-    /// Signs the exact `message` bytes.
+    /// Signs the exact `message` bytes. The caller enforces the lifetime budget across all
+    /// copies and restores of this key: 2^21 signatures in regular mode or 2^28 in custody mode.
     #[must_use]
     pub fn sign(&self, message: &[u8]) -> [u8; SIGNATURE_BYTES] {
         self.sign_choosing(message, |_layer, clear, sum| clear && sum == WOTS_DIGIT_SUM)
@@ -137,8 +137,7 @@ impl SigningKey {
         message: &[u8],
         sum_ok: impl Fn(usize, bool, u32) -> bool,
     ) -> [u8; SIGNATURE_BYTES] {
-        let binding = binding_digest(&self.public_key, message);
-        let (randomizer, digest) = self.randomizer(&binding);
+        let (randomizer, digest) = self.randomizer(message);
         let mut out = Vec::with_capacity(SIGNATURE_BYTES);
         out.extend(randomizer);
 
@@ -163,12 +162,14 @@ impl SigningKey {
             signed = *root(levels);
             index = key.tree;
         }
-        out.extend(binding);
         out.try_into().expect("the fields add up to a signature")
     }
 
-    /// Tries counters from zero until the position belongs to the prepared top tree.
-    fn randomizer(&self, message: &[u8]) -> (Node, MessageDigest) {
+    /// Tries counters from zero until the position belongs to the prepared top tree. The HMAC
+    /// takes the message, so the randomizer depends on it through the secret key. The counter
+    /// comes last, so the HMAC state after the message is computed once and each trial appends
+    /// four bytes.
+    pub(crate) fn randomizer(&self, message: &[u8]) -> (Node, MessageDigest) {
         let mut mac =
             Hmac::<Sha512>::new_from_slice(&self.sk_prf).expect("HMAC takes a key of any length");
         mac.update(&self.public_key[..N]);

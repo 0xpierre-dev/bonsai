@@ -5,9 +5,9 @@ import struct
 import unittest
 from pathlib import Path
 
-from verify import (BUFF_BYTES, BUFF_LABEL, FORS_TREES, FORS_HEIGHT, HEIGHTS, MESSAGE_LABEL, WOTS_BYTES,
+from verify import (DIGEST_LABEL, FORS_TREES, FORS_HEIGHT, HEIGHTS, MESSAGE_LABEL, WOTS_BYTES,
                     WOTS_CHAINS, WOTS_COUNTER_BYTES, WOTS_DIGIT_SUM, WOTS_LABEL, NODE_BYTES, address,
-                    binding_digest, verify, wots_digits)
+                    message_digest, message_hash, verify, wots_digits)
 
 VECTORS = Path(__file__).resolve().parents[1] / "vectors"
 
@@ -17,7 +17,8 @@ LIVE_HEIGHTS = (9, 7, 7)  # Top first, like HEIGHTS.
 WOTS_DIGIT_BITS = 3
 WOTS_LEADING_ZERO_BITS = 1
 PRUNED_NODE_LABEL = b"ZPQ-SHA2-160/pruned-node/v3"
-KEY_LABEL = b"ZPQ-SHA2-160/key/v2"
+KEY_LABEL = b"ZPQ-SHA2-160/key/v4"
+PRUNED_POSITION_BITS = 0xFE008080  # Position bits that select an omitted subtree of a regular key.
 
 
 def parameter_block():
@@ -30,9 +31,9 @@ def parameter_block():
     return (b"".join(map(integer, (NODE_BYTES, FORS_TREES, FORS_HEIGHT, GRIND_BITS, len(HEIGHTS))))
             + layers
             + b"".join(map(integer, (WOTS_DIGIT_BITS, WOTS_CHAINS, WOTS_DIGIT_SUM, WOTS_LEADING_ZERO_BITS,
-                                     WOTS_COUNTER_BYTES, BUFF_BYTES)))
+                                     WOTS_COUNTER_BYTES)))
             + b"".join(integer(len(label)) + label
-                       for label in (MESSAGE_LABEL, WOTS_LABEL, BUFF_LABEL, PRUNED_NODE_LABEL)))
+                       for label in (MESSAGE_LABEL, DIGEST_LABEL, WOTS_LABEL, PRUNED_NODE_LABEL)))
 
 
 def derive_secret(first, second, mode, role):
@@ -55,7 +56,7 @@ class Vectors(unittest.TestCase):
         self.assertTrue(any(case["valid"] for case in cases))
         self.assertTrue(any(not case["valid"] for case in cases))
         # Keep the boundary cases in the published vector set.
-        for rule in ("wrong-inner-message", "custody-high-position", "pruned-sibling-changed",
+        for rule in ("signature-for-another-message", "custody-high-position", "pruned-sibling-changed",
                      "high-bit-bottom", "high-bit-middle", "high-bit-top",
                      *(f"digit-sum-wrong-in-layer-{n}" for n in range(3)),
                      "second-counter-in-layer-0"):
@@ -92,7 +93,7 @@ class Vectors(unittest.TestCase):
     def test_key_derivation_follows_the_specification(self):
         kat = json.loads((VECTORS / "kat.json").read_text())
         block = parameter_block()
-        self.assertEqual(len(block), 171)
+        self.assertEqual(len(block), 167)
         self.assertEqual(block.hex(), kat["parameter_block"])
         self.assertEqual(hashlib.sha512(block).hexdigest(), kat["parameter_block_sha512"])
         self.assertEqual(KEY_LABEL.decode(), kat["key_label"])
@@ -112,11 +113,10 @@ class Vectors(unittest.TestCase):
                 continue
             pk, message, first, second = (bytes.fromhex(case[k])
                                           for k in ("public_key", "message", "sk_seed", "sk_prf"))
-            self.assertEqual(binding_digest(pk, message).hex(), case["buff_digest"])
             prf = derive_secret(first, second, 0, 1)
             expected = []
             position = case["hypertree_index"]
-            self.assertEqual(position & 0xfe008080, 0)
+            self.assertEqual(position & PRUNED_POSITION_BITS, 0)
             signature = bytes.fromhex(case["signature"])
             offset = NODE_BYTES * (1 + FORS_TREES * (1 + FORS_HEIGHT))
             for layer, (live, full) in enumerate(zip(reversed(LIVE_HEIGHTS), reversed(HEIGHTS))):
@@ -131,3 +131,39 @@ class Vectors(unittest.TestCase):
                     expected.append(sibling.hex())
                 offset += full * NODE_BYTES
             self.assertEqual(expected, case["omitted_siblings"])
+
+    def test_randomizers_follow_the_specification(self):
+        """Each honest randomizer is the HMAC of its recorded counter, and that counter is the first
+        one whose position the key can sign: zero for custody, the first live position otherwise."""
+        cases = json.loads((VECTORS / "kat.json").read_text())["cases"]
+        honest = [case for case in cases if "randomizer_counter" in case]
+        self.assertEqual({case["mode"] for case in honest}, {"regular", "custody"})
+        for case in honest:
+            pk, message, signature, first, second = (bytes.fromhex(case[k]) for k in (
+                "public_key", "message", "signature", "sk_seed", "sk_prf"))
+            mode = {"regular": 0, "custody": 1}[case["mode"]]
+            prf = derive_secret(first, second, mode, 1)
+            def randomizer(counter):
+                transcript = pk[:NODE_BYTES] + MESSAGE_LABEL + message + counter.to_bytes(4, "big")
+                return hmac.digest(prf, transcript, "sha512")[:NODE_BYTES]
+
+            def position(counter):
+                return message_digest(randomizer(counter), pk, message) & 0xFFFFFFFF
+
+            counter = case["randomizer_counter"]
+            with self.subTest(case=case["name"]):
+                self.assertEqual(randomizer(counter), signature[:NODE_BYTES])
+                self.assertEqual(position(counter), case["hypertree_index"])
+                if mode == 1:
+                    self.assertEqual(counter, 0)
+                else:
+                    self.assertEqual(position(counter) & PRUNED_POSITION_BITS, 0)
+                    self.assertTrue(all(position(c) & PRUNED_POSITION_BITS for c in range(counter)))
+
+    def test_empty_message_digest_layout(self):
+        pk = bytes(range(40))
+        randomizer = bytes(range(20))
+        first = b"ZPQ-SHA2-160/FORS/v4" + randomizer + pk
+        second = b"ZPQ-SHA2-160/DGST/v1" + randomizer + pk[:20] + hashlib.sha512(first).digest() + bytes(4)
+        self.assertEqual((len(first), len(second)), (80, 128))
+        self.assertEqual(message_hash(randomizer, pk, b""), hashlib.sha512(second).digest())

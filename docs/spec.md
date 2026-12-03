@@ -1,6 +1,6 @@
 # Bonsai specification
 
-Bonsai (ZPQ-SHA2-160) is an experimental hash-based signature scheme proposed for Zcash transparent outputs. It uses the FORS and XMSS constructions of [FIPS 205](https://csrc.nist.gov/pubs/fips/205/final), fixed-sum one-time signatures and an outer SHA-384 signature binding. The [security notes](security.md) describe the assumptions and modeled signing budgets.
+Bonsai (ZPQ-SHA2-160) is an experimental hash-based signature scheme proposed for Zcash transparent outputs. It uses the FORS and XMSS constructions of [FIPS 205](https://csrc.nist.gov/pubs/fips/205/final) and fixed-sum one-time signatures. The [security notes](security.md) describe the assumptions and modeled signing budgets.
 
 ## 1. Structure
 
@@ -19,13 +19,13 @@ The digest selects a 32-bit FORS key position. A custody signer can use any posi
 | Grinding bits | 0 |
 | One-time signature | 53 base-8 digits, seven steps per chain, leading digest bit zero and digit sum 232 |
 | Counter per layer | 4 bytes, big-endian |
-| Inner message label | ASCII `ZPQ-SHA2-160/FORS/v1` |
+| Message label | ASCII `ZPQ-SHA2-160/FORS/v4` |
+| Digest label | ASCII `ZPQ-SHA2-160/DGST/v1` |
 | Digit label | ASCII `ZPQ-SHA2-160/WOTS/v1` |
-| Binding label | ASCII `ZPQ-SHA2-160/BUFF/v1` |
 | Derived sibling label | ASCII `ZPQ-SHA2-160/pruned-node/v3` |
-| Key label | ASCII `ZPQ-SHA2-160/key/v2` |
+| Key label | ASCII `ZPQ-SHA2-160/key/v4` |
 | Public key | 40 bytes |
-| Signature | 20 + 18 × 220 + 3 × 1,064 + 32 × 20 + 48 = 7,860 bytes |
+| Signature | 20 + 18 × 220 + 3 × 1,064 + 32 × 20 = 7,812 bytes |
 
 All ASCII labels in this specification are literal bytes without a terminator.
 
@@ -49,20 +49,46 @@ FORS node indices count across all eighteen trees: the node at height j and posi
 
 - **F**(A, X) = first20(SHA-256(S || 44 zero bytes || A || X)), for a 20-byte X.
 - **T**(A, X) = first20(SHA-512(S || 108 zero bytes || A || X)), for X of any whole number of nodes. A Merkle parent is T over its left child followed by its right child. A node with an even index is a left child.
-- **Binding.** For caller-supplied message bytes M, B = SHA-384(ASCII `ZPQ-SHA2-160/BUFF/v1` || public key || M). B is always 48 bytes. It is the sole message input to inner signing and is appended to the signature.
-- **Message digest.** I = SHA-512(R || public key || inner message label || B), then D = SHA-512(R || S || I || four zero bytes). Read D most-significant bit first within each byte. Bits [0, 180) are eighteen ten-bit FORS indices. Bits [180, 212) are the 32-bit hypertree position J. The grinding field begins at bit 212 and has width zero. Subsequent bits are unused.
+- **Message digest.** For caller-supplied message bytes M, I = SHA-512(message label || R || public key || M), then D = SHA-512(digest label || R || S || I || four zero bytes). The input of I is 80 bytes plus the message, and the input of D is exactly 128 bytes. The two labels differ, so the stages never share an input, whatever the length of M. The randomizer comes before the message, so two messages whose hash states collide partway through do not stay collided under a new randomizer. The public key enters I, so the same message gets unrelated digests under different keys. Read D most-significant bit first within each byte. Bits [0, 180) are eighteen ten-bit FORS indices. Bits [180, 212) are the 32-bit hypertree position J. The grinding field begins at bit 212 and has width zero. Subsequent bits are unused.
 - **Digits.** For a node V signed by the one-time key at a given layer, tree and leaf, and a four-byte counter c: G = first20(SHA-256(digit label || S || A || V || c)), where A has type 0 and words (leaf, 0, 0). Require the most significant bit of G to be zero. Read bits [1, 160) in order as 53 three-bit digits, most significant first within each digit. Its input is 86 bytes and an input of F is 106, so the two can never be equal.
 - **Position.** At layer ℓ with height h, a 32-bit or shorter index J names tree J >> h and leaf J mod 2^h. Layer 0 is the bottom layer.
 
+**Separate inputs for separate roles.** The table lists every hash call. An HMAC-SHA-512 call is two SHA-512 calls: the inner one over the key padded with zeros to 128 bytes and XORed with 0x36, followed by the message, and the outer one over the padded key XORed with 0x5c, followed by the 64-byte inner result. |M| is the message length.
+
+| Call | Hash | Input, in order | Bytes |
+| --- | --- | --- | ---: |
+| F: chain step, FORS leaf, one-time and FORS secret | SHA-256 | S, 44 zero bytes, A, one node | 106 |
+| Digit hash G | SHA-256 | digit label, S, A, signed node, counter | 86 |
+| T: tree parent, FORS roots, one-time public key | SHA-512 | S, 108 zero bytes, A, 2, 18 or 53 nodes | 190, 510 or 1,210 |
+| First digest stage I | SHA-512 | message label, R, public key, M | 80 + \|M\| |
+| Digest D | SHA-512 | digest label, R, S, I, four zero bytes | 128 |
+| Parameter hash | SHA-512 | P | 167 |
+| Secret seeds (section 4) | HMAC-SHA-512 keyed by both secret inputs (40 bytes) | key label, mode, role, SHA-512(P) | 85 |
+| Randomizer R | HMAC-SHA-512 keyed by SK.prf | S, message label, M, counter | 44 + \|M\| |
+| Derived sibling | HMAC-SHA-512 keyed by SK.prf | S, derived sibling label, A | 69 |
+
+Why no two calls share an input:
+
+- The two SHA-256 calls differ in length. Within F, and within T, the address differs in type or words. The three uses of T also differ in length. The digit hash shares type 0 and words (leaf, 0, 0) with the first step of chain 0, so only its label prefix and length set it apart from F.
+- I and D begin with different 20-byte labels. R, S and the public key always follow a label, so no choice of them moves one.
+- T and every HMAC call are longer than 128 bytes. In T, bytes 20 to 127 are zero. In an HMAC call they are 0x36 or 0x5c from byte 20 or 40 on. P is one fixed input that starts with the bytes 0, 0, 0, 20, and its bytes 20 to 127 are neither all zero nor all one pad value.
+- The randomizer and derived-sibling HMACs share the key SK.prf. Both messages start with S and then differ in the label that follows it. The seed derivation has another key, and its message has the role byte 0 or 1 at offset 20, where both SK.prf messages have the first byte of a label.
+
+For the first digest stage I to share a SHA-512 input with T or HMAC, its bytes 60 to 79, which hold PK.root, must all equal the zero or pad byte at those offsets. PK.root is an output of T, so this requires a preimage of T for one of those fixed values, even for a key an attacker builds. D is shorter than either input.
+
 ## 4. Key generation
 
-Key generation takes three 20-byte inputs and a mode. Encode regular as byte 0 and custody as byte 1. The first two inputs are secret, and the third is the public seed S. For role byte 0 and role byte 1, compute
+Key generation takes three 20-byte inputs and a mode. Encode regular as byte 0 and custody as byte 1. The first two inputs are secret, and the third is the public seed S.
 
-first20(HMAC-SHA-512(key = first input || second input, message = ASCII `ZPQ-SHA2-160/key/v2` || mode byte || role byte || SHA-512(P)))
+**The public seed.** S MUST be chosen uniformly at random for each key, independently of every other key, or derived from the wallet's secrets by a keyed pseudorandom function under a derivation path used for no other key. No one else may choose it or influence it. S begins every input of F and T and enters every digit hash, and the address in those inputs names a layer, tree, leaf, chain and step within a key but not the key itself. Two keys with one S therefore hash with the same function at every address, so each chain value, FORS leaf and tree node of one key is a second-preimage target in the same function as the other key's: an attacker attacks all of them at once, and the work to hit one falls in proportion to the number of keys that share S. A predictable S lets an attacker start that work before the key exists. Restoring the same three inputs in both modes breaks this rule in the mildest way: it gives a regular and a custody key with one public seed, whose secrets are unrelated but whose hash functions are shared, which doubles the targets under that seed.
+
+For role byte 0 and role byte 1, compute
+
+first20(HMAC-SHA-512(key = first input || second input, message = ASCII `ZPQ-SHA2-160/key/v4` || mode byte || role byte || SHA-512(P)))
 
 where P is the parameter block below. The key is 40 bytes. The message is 85 bytes: the 19-byte key label, the two bytes, then the 64-byte hash. Role 0 gives SK.seed and role 1 gives SK.prf. The mode must be retained for recovery.
 
-P is 171 bytes. Every integer is be32, and every label is be32 of its length followed by its bytes. Heights are listed bottom layer first.
+P is 167 bytes. Every integer is be32, and every label is be32 of its length followed by its bytes. Heights are listed bottom layer first.
 
 | Offset | Bytes | Field | Value |
 | ---: | ---: | --- | ---: |
@@ -82,13 +108,12 @@ P is 171 bytes. Every integer is be32, and every label is be32 of its length fol
 | 52 | 4 | Required digit sum | 232 |
 | 56 | 4 | Leading digit-hash bits required to be zero | 1 |
 | 60 | 4 | Counter bytes | 4 |
-| 64 | 4 | Binding bytes | 48 |
-| 68 | 24 | Inner message label, length 20 | `ZPQ-SHA2-160/FORS/v1` |
-| 92 | 24 | Digit label, length 20 | `ZPQ-SHA2-160/WOTS/v1` |
-| 116 | 24 | Binding label, length 20 | `ZPQ-SHA2-160/BUFF/v1` |
-| 140 | 31 | Derived sibling label, length 27 | `ZPQ-SHA2-160/pruned-node/v3` |
+| 64 | 24 | Message label, length 20 | `ZPQ-SHA2-160/FORS/v4` |
+| 88 | 24 | Digest label, length 20 | `ZPQ-SHA2-160/DGST/v1` |
+| 112 | 24 | Digit label, length 20 | `ZPQ-SHA2-160/WOTS/v1` |
+| 136 | 31 | Derived sibling label, length 27 | `ZPQ-SHA2-160/pruned-node/v3` |
 
-SHA-512(P) is `6633aeae9bf857524b6fa4c9f93673e032141b362974e56620390aedc9e7f545a0ea9b3548dc5d2d638aaaac2f396e6b9bb2bc26d53098994f31b4e5ac48c560`.
+SHA-512(P) is `3051b200db3eff5d1829d183a981b7f6508f8c86959d553b00624b337f8f4498e7b4dcb187101ad3ee00c6288f80a52738420a54fb1181a4acf76a9cedaf1f10`.
 
 P lists everything that decides which node a one-time key signs and which digits it reveals. Any change to a parameter or label in P therefore gives unrelated secrets from the same inputs. Several of these values, such as the digit sum and the live heights, change no signature byte, so without this binding a retuned parameter set could make the same one-time keys sign different nodes or digit sets. A parameter set can be retuned only by also changing the keys. A change to the construction that P does not describe, such as the hash functions, the address layout or how digits are read, MUST change the key label.
 
@@ -103,10 +128,9 @@ Both secret inputs enter both SK.seed and SK.prf. Every one-time secret comes fr
 
 To sign a message M of any length:
 
-1. Compute the binding B. For c from 0 to 2^32−1, compute R = the first 20 bytes of HMAC-SHA-512 keyed by SK.prf over (S || inner message label || B || be32(c)). Compute D and J. Custody accepts the first candidate. Regular accepts the first J for which `(J & 0xFE008080) == 0`, about one in 512. Counting from the least significant bit as zero, bits 25–31, 15 and 7 select omitted subtrees. Exhausting a counter ends the operation without a signature.
+1. For c from 0 to 2^32−1, compute R = the first 20 bytes of HMAC-SHA-512 keyed by SK.prf over (S || message label || M || be32(c)). Compute D and J. Custody accepts the first candidate. Regular accepts the first J for which `(J & 0xFE008080) == 0`, about one in 512. Counting from the least significant bit as zero, bits 25–31, 15 and 7 select omitted subtrees. Exhausting a counter ends the operation without a signature.
 2. **FORS.** At layer 0, tree J >> 8, leaf J mod 256, for each tree t from 0 through 17, generate the secret at absolute index x as F(A, SK.seed) with type 6 and words (hypertree leaf, 0, x). Hash that secret with F at type 3 and the same words for the leaf. Output the secret at x = 1024·t + i_t and its ten siblings from leaf to root. Use T at type 3 for parents. Hash the eighteen roots in order with T at type 4 to obtain the first signed node V.
 3. **XMSS.** For layers 0, 1 and 2 take the tree and leaf from J using that layer's height. Search four-byte counters upward from zero and use the smallest for which G has a zero leading bit and its 53 digits sum to 232. This choice is a requirement, not an example (see "One counter per one-time key" below). The mean is about 4,141 trials per layer. Output the counter, each chain secret advanced by its digit, and the authentication path from leaf to root. For a regular key in either lower layer, build leaves 0 through 127 and append the omitted right sibling at height 7, index 1, using the derivation in section 4 with the current layer and tree. For custody, build all 256 lower leaves. Set V to that root and J to the tree number for the next layer.
-4. Append B after the last path.
 
 **Why a fixed sum.** A one-time signature reveals each chain at the step given by its digit, and anyone can advance a revealed value further. A forger could therefore raise digits at will unless something forces another digit down. FIPS 205 adds checksum chains for this. Here every valid set of digits has the same sum, so raising one digit means lowering another, which would need a hash preimage. That removes the checksum chains and makes the verifier's work the same for every signature.
 
@@ -116,14 +140,34 @@ Verifiers accept any qualifying counter and do not check that it is the smallest
 
 The randomizer search in step 1 needs no such rule. Whatever randomizer a signer picks, every one-time key on the selected path signs the same node as before: the bottom key signs the FORS public key at its position, which depends only on SK.seed, S and that position, and every key above signs a tree root. Another randomizer exposes FORS secrets for another digest, which counts against the FORS signing budget like signing one more message. Verifiers accept any randomizer. The first qualifying candidate keeps signing deterministic.
 
+The randomizer takes M, so an attacker who chooses messages cannot predict it, and so cannot predict which FORS secrets a signature will reveal. The counter comes last, so the HMAC state after M is computed once per signature and each candidate hashes only the counter and the padding.
+
+**Cost of a candidate.** Each candidate also computes I over M again, because R precedes M. A candidate therefore costs about one SHA-512 compression per 128 bytes of message on top of a fixed part: one or two compressions to finish the HMAC inner hash, one for the HMAC outer hash, one for the start of I and two for D. For the 36-byte messages of the Ledger fixture a candidate takes six compressions. The Ledger app computes the message schedule of every block that does not depend on the candidate when it is compiled: per candidate it runs four full compressions and two without a schedule. A regular signer tries about 512 candidates per signature; custody tries one.
+
 Signing is deterministic. A verifier cannot tell which counters the signer skipped: it verifies the position selected by R and checks both the leading bit and digit sum at every layer. The verifier never applies the regular signer’s live-position restriction.
+
+**Signing budget.** A signer MUST NOT make more than 2^21 signatures with a regular key or 2^28 with a custody key. These are the required lifetimes in the [security notes](security.md#signing-lifetime). Every signature reveals FORS secrets at one position, and security falls quickly once a key has made more signatures than its budget:
+
+| Signer | Signatures | Forger's chance per guess, averaged over keys |
+| --- | ---: | ---: |
+| Regular | 2^21 (budget) | 2^−162.8 |
+| Regular | 2^24 | 2^−141.6 |
+| Regular | 2^26 | 2^−121.0 |
+| Regular | 2^28 | 2^−94.3 |
+| Custody | 2^28 (budget) | 2^−163.5 |
+| Custody | 2^30 | 2^−153.8 |
+| Custody | 2^32 | 2^−140.8 |
+
+The [security notes](security.md#average-and-unlucky-keys) give the model and the figures for unlucky keys. Nothing in a signature shows how many signatures its key has made, and the reference signer keeps no state, so no verifier and no signer in this repository enforces the budget: it is a requirement on whoever operates the key. A hardware wallet that takes about 24 seconds per signature would need more than a year and a half of continuous signing to reach 2^21. A software signer with a regular key can reach it. A signer that could exceed its budget SHOULD use a custody key. If even 2^28 could be exceeded, it MUST count its signatures in storage that survives restarts, update the count before it releases each signature, and stop at the budget or move to a new key.
+
+The budget covers all copies of the same key. Concurrent signers MUST reserve capacity atomically from one count or use disjoint allocations whose sum fits the budget. Recovery MUST preserve spent reservations, including those made since a backup. If a signer cannot establish how much of its allocation remains, it MUST retire that allocation or switch to a new key.
 
 ## 6. Verification
 
 Given a public key, a message M and a signature:
 
-1. Require exactly 40 public-key bytes and 7,860 signature bytes. Recompute B from the supplied key and exact message. Reject if it differs from the final 48 bytes.
-2. Compute D using the first 20 bytes as R and B as the inner message. Extract all eighteen indices and the full unsigned position J.
+1. Require exactly 40 public-key bytes and 7,812 signature bytes.
+2. Compute D using the first 20 bytes as R, the supplied public key and the exact message M. Extract all eighteen indices and the full unsigned position J.
 3. Recover each FORS root. Hash its secret into a leaf with type 3 at height 0. At each subsequent height, use the low bit of the current absolute index to order the node and its sibling, shift the index right and hash the pair with T at the parent address. Compress the eighteen roots with type 4 to obtain V.
 4. At each XMSS layer read the counter, derive the digits of V and reject unless the leading bit of G is zero and the digits sum to 232. Advance the supplied chains from their digits through step 7 and hash their endpoints with T at type 1. Fold the authentication path into that leaf with T at type 2. Pass the resulting V and the tree number to the next layer.
 5. Accept only when the final V equals PK.root. Each valid signature takes 139 remaining chain steps per layer (53 × 7 − 232), plus one digit hash per layer.
@@ -142,12 +186,11 @@ Offsets are zero-based and end-exclusive. There are no headers, length prefixes,
 | 6268–6428 | Layer 1 path, eight siblings |
 | 6428–7492 | Layer 2 counter and chain values |
 | 7492–7812 | Layer 2 path, sixteen siblings |
-| 7812–7860 | SHA-384 binding B |
 
 ## 8. Relationship to FIPS 205
 
-The construction retains address-separated tree hashing, chain steps and FORS proofs. Its 20-byte nodes, uneven heights, base-8 chains and bit-packed digest are specific to this profile. WOTS+C replaces checksum chains with a counter and a fixed digit sum. The selected layout opens every FORS tree and requires zero ordinary grinding bits. Regular-key pruning, mode-separated seeds, deterministic randomizer search and the SHA-384 BUFF wrapper are specified above. [SPHINCS+C](https://csrc.nist.gov/csrc/media/Events/2022/fourth-pqc-standardization-conference/documents/papers/sphincs-plus-c-pqc2022.pdf) · [BUFF](https://eprint.iacr.org/2020/1525)
+The construction retains address-separated tree hashing, chain steps and FORS proofs. Its 20-byte nodes, uneven heights, base-8 chains and bit-packed digest are specific to this profile. WOTS+C replaces checksum chains with a counter and a fixed digit sum. The selected layout opens every FORS tree and requires zero ordinary grinding bits. Regular-key pruning, mode-separated seeds and deterministic randomizer search are specified above. Like FIPS 205's pure SLH-DSA, the message hash takes the message itself after a randomizer and the public key; there is no pre-hash and no separate key and message binding. [SPHINCS+C](https://csrc.nist.gov/csrc/media/Events/2022/fourth-pqc-standardization-conference/documents/papers/sphincs-plus-c-pqc2022.pdf)
 
 ## 9. Test vectors
 
-The [vectors](../vectors/) include ten numbered Ledger fixtures and labeled cases for both modes. The file records the key label and the parameter block P with its SHA-512 hash. Honest cases record the input seeds, the derived SK.seed and SK.prf, binding, FORS indices and public key, full position, counters and all three layer roots. Regular cases also record all nine omitted siblings in wire order (one bottom, one middle, seven top). The custody case selects a position with bit 31 set. Negative cases cover an incorrect digit sum or a set leading bit in each layer, binding mismatches, omitted nodes, and message, key and length changes. The case `second-counter-in-layer-0` is valid and verifiers must accept it, but no signer may produce it: its bottom layer uses the second qualifying counter, so with the honest signature of the same message it releases a second digit set from one one-time key of a public test key. The Rust tests regenerate the vectors and check that every honest counter is the smallest. The independent Python implementation verifies the vectors, repeats the counter check, and rebuilds P and the derived seeds from this specification.
+The [vectors](../vectors/) include ten numbered Ledger fixtures and labeled cases for both modes. The file records the key label and the parameter block P with its SHA-512 hash. Honest cases record the input seeds, the derived SK.seed and SK.prf, randomizer counter, FORS indices and public key, full position, counters and all three layer roots. Regular cases also record all nine omitted siblings in wire order (one bottom, one middle, seven top). The custody case selects a position with bit 31 set. Negative cases cover an incorrect digit sum or a set leading bit in each layer, a valid signature of another message, omitted nodes, and message, key and length changes. The case `second-counter-in-layer-0` is valid and verifiers must accept it, but no signer may produce it: its bottom layer uses the second qualifying counter, so with the honest signature of the same message it releases a second digit set from one one-time key of a public test key. The Rust tests regenerate the vectors and check that every honest counter is the smallest. The independent Python implementation verifies the vectors, repeats the counter check, and rebuilds P, the derived seeds and every honest randomizer from this specification, checking that each randomizer counter is the first that qualifies.
