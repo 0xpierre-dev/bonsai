@@ -9,7 +9,7 @@ This research profile targets 160-bit classical hash preimage resistance. Its tw
 | Regular, 7, 1 and 1 bits pruned | 2^23 | 2^21 | 2^21.48 |
 | Custody, all layers unpruned | 2^32 | 2^28 | 2^28.78 |
 
-Signing exposes one of 1,024 secrets in each of eighteen FORS trees at a selected position. Reusing a position increases coverage of each tree. The Bonsai estimate averages over signing randomness, with its pruning model for regular keys. These crossings concern an attacker seeking a fresh digest covered by previously exposed secrets. They are expected-model figures. Individual signing histories vary. The signer is stateless and does not count or enforce these budgets. [Parameter study](https://pq-transparent.valargroup.dev/)
+Signing exposes one of 1,024 secrets in each of eighteen FORS trees at a selected position. Reusing a position increases coverage of each tree. The Bonsai estimate averages over signing randomness, with its pruning model for regular keys. These crossings concern an attacker seeking a fresh digest covered by previously exposed secrets. They are expected-model figures. Individual signing histories vary. The signer is stateless and does not count or enforce these budgets. [Parameter study](https://bonsai.valargroup.dev/)
 
 ## Key separation and message binding
 
@@ -24,7 +24,7 @@ The signer computes the SHA-384 commitment to the public key and message, signs 
 - Every valid one-time signature requires a zero leading digit-hash bit and digit sum 232 across the remaining 53 digits. Raising one digit requires lowering another, which requires a chain preimage. The digit hash shares an address type with a chain step, with distinct input lengths and prefixes. [SPHINCS+C](https://csrc.nist.gov/csrc/media/Events/2022/fourth-pqc-standardization-conference/documents/papers/sphincs-plus-c-pqc2022.pdf)
 - The fixed-sum argument needs the digit hash to resist a targeted match on all 160 bits, the leading bit included. Given one revealed digit set, a forger who finds another node and counter whose digit hash has a zero leading bit and exactly those digits needs no chain preimage.
 - Each one-time key releases exactly one digit set. Every one-time key always signs the same node, so this holds while every signer uses the smallest qualifying counter and computes that node correctly ([specification, section 5](spec.md#5-signing)). A signer that searches counters in another order or skips a counter breaks it, and every signature it produces still verifies. Both secret inputs enter both secret seeds, so reusing one input with a different partner makes a new key rather than breaking this. With two digit sets an attacker knows each chain at the lower digit and forges a one-time signature for that key in about 2^62 hash trials (median). With three, about 2^41. Verifiers do not check counter minimality.
-- Quantum, multi-key and whole-scheme bounds remain open. The [existing Lean proof PR](https://github.com/valargroup/pq-transparent-hash-scheme/pull/5) concerns an earlier profile. The leading-bit rule, fixed sum and pruning at all three layers require analysis for this construction.
+- Quantum, multi-key and whole-scheme bounds remain open. The [existing Lean proof PR](https://github.com/valargroup/bonsai/pull/5) concerns an earlier profile. The leading-bit rule, fixed sum and pruning at all three layers require analysis for this construction.
 
 ## Signing devices
 
