@@ -2,12 +2,13 @@
 import argparse
 from pathlib import Path
 from transport import ApduError, App, HidTransport, SpeculosTransport
-from verify import (HEIGHTS, NODE_BYTES, SIGNATURE_BYTES, WOTS_BYTES, address,
-                    message_digest, tree_hashes, verify)
+from verify import (FORS_HEIGHT, FORS_TREES, HEIGHTS, NODE_BYTES, SIGNATURE_BYTES, WOTS_BYTES, address,
+                    binding_digest, message_digest, tree_hashes, verify)
 
-FORS_END = NODE_BYTES + 16 * 10 * NODE_BYTES
+FORS_END = NODE_BYTES + FORS_TREES * (1 + FORS_HEIGHT) * NODE_BYTES
 TOP_LAYER = len(HEIGHTS) - 1
-TOP_LEAVES = 1 << HEIGHTS[0]
+LIVE_HEIGHT = 9
+TOP_LEAVES = 1 << LIVE_HEIGHT
 LEAVES_PER_PAGE = 12
 
 
@@ -15,12 +16,14 @@ def fixture_message(number):
     return b"ZPQ-SHA2-160 fixture message no." + number.to_bytes(4, "big")
 
 
-def tree_levels(pk_seed, layer, tree, leaves):
+def tree_levels(pk_seed, layer, tree, leaves, height=None):
+    if height is None:
+        height = HEIGHTS[-1-layer]
     _, parent = tree_hashes(pk_seed)
-    if len(leaves) != (1 << HEIGHTS[-1-layer]) or any(len(node) != NODE_BYTES for node in leaves):
+    if len(leaves) != (1 << height) or any(len(node) != NODE_BYTES for node in leaves):
         raise ValueError("incomplete public leaf set")
     levels = [leaves]
-    for height in range(1, HEIGHTS[-1-layer] + 1):
+    for height in range(1, height + 1):
         nodes = levels[-1]
         levels.append([parent(address(layer, tree, 2, 0, height, i//2), nodes[i]+nodes[i+1])
                        for i in range(0, len(nodes), 2)])
@@ -39,7 +42,15 @@ def setup_key(app, key_number):
     if len(pk) != 2 * NODE_BYTES:
         raise ValueError("invalid public key response")
     leaves = [raw[i:i+NODE_BYTES] for i in range(0, len(raw), NODE_BYTES)]
-    levels = tree_levels(pk[:NODE_BYTES], TOP_LAYER, 0, leaves)
+    levels = tree_levels(pk[:NODE_BYTES], TOP_LAYER, 0, leaves, LIVE_HEIGHT)
+    upper = app.send(0x2c)
+    if len(upper) != (HEIGHTS[0] - LIVE_HEIGHT) * NODE_BYTES:
+        raise ValueError("invalid upper sibling response")
+    _, parent = tree_hashes(pk[:NODE_BYTES])
+    for offset in range(0, len(upper), NODE_BYTES):
+        levels[-1].append(upper[offset:offset + NODE_BYTES])
+        height = len(levels)
+        levels.append([parent(address(TOP_LAYER, 0, 2, 0, height, 0), b"".join(levels[-1]))])
     if levels[-1][0] != pk[NODE_BYTES:]:
         raise ValueError("top leaves do not hash to the device's public key")
     return pk, levels
@@ -66,13 +77,18 @@ def sign(app, pk, top, cache, number):
     top_index = app.send(0x25, data=number.to_bytes(4, "big"))
     if len(top_index) != 2:
         raise ValueError("invalid top leaf response")
-    app.send(0x26, data=path_for(top, int.from_bytes(top_index, "big")))
+    selected = int.from_bytes(top_index, "big")
+    path = path_for(top, selected)
+    for offset in range(0, len(path), 240):
+        app.send(0x26, p1=int(offset + 240 < len(path)), data=path[offset:offset + 240])
     drain(20)
-    index = message_digest(bytes(signature), pk, message) & ((1 << 29) - 1)
+    index = message_digest(bytes(signature), pk, binding_digest(pk, message)) & ((1 << sum(HEIGHTS)) - 1)
+    if selected != index >> sum(HEIGHTS[1:]):
+        raise ValueError("selected leaf differs from message digest")
     drain(FORS_END)
     for layer in (0, 1):
         drain(len(signature) + WOTS_BYTES)
-        tree, leaf = divmod(index, 128)
+        tree, leaf = divmod(index, 256)
         index = tree
         key = (pk, layer, tree)
         if key in cache:
@@ -86,15 +102,18 @@ def sign(app, pk, top, cache, number):
                 del cache[key]
         if key not in cache:
             proof = app.send(0x29, p1=layer)
-            if len(proof) != 140 + 32:
+            if len(proof) != 160 + 32:
                 raise ValueError("invalid cache certificate length")
             raw = b"".join(app.send(0x2b, p1=page) for page in range(11))
             leaves = [raw[i:i+20] for i in range(0, len(raw), 20)]
-            levels = tree_levels(pk[:20], layer, tree, leaves)
+            levels = tree_levels(pk[:20], layer, tree, leaves, 7)
+            levels[-1].append(proof[140:160])
+            _, parent = tree_hashes(pk[:NODE_BYTES])
+            levels.append([parent(address(layer, tree, 2, 0, 8, 0), b"".join(levels[-1]))])
             path = path_for(levels, leaf)
-            if path != proof[:140]:
+            if path != proof[:160]:
                 raise ValueError("public leaves differ from certified path")
-            cache[key] = levels, proof[140:]
+            cache[key] = levels, proof[160:]
         signature.extend(path)
     drain(SIGNATURE_BYTES)
     if app.send(0x21) or not verify(pk, message, bytes(signature)):

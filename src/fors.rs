@@ -2,7 +2,7 @@
 use crate::hash::{fold_path, Hashes, Kind, MessageDigest, Node, Position, Reader};
 use crate::params::{FORS_HEIGHT, FORS_TREES, N};
 
-/// Recovers the FORS public key from the sixteen proofs in a signature.
+/// Recovers the FORS public key from the eighteen proofs in a signature.
 pub(crate) fn public_key_from_signature(
     hashes: &Hashes,
     digest: &MessageDigest,

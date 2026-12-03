@@ -14,7 +14,12 @@ pub(crate) type Digits = [u32; WOTS_CHAINS];
 
 /// The digit of every chain for a signed node and a counter. A signature may use them only
 /// if [`digit_sum`] gives [`WOTS_DIGIT_SUM`].
-pub(crate) fn digits(hashes: &Hashes, key: Position, message: &Node, counter: &[u8]) -> Digits {
+pub(crate) fn digits(
+    hashes: &Hashes,
+    key: Position,
+    message: &Node,
+    counter: &[u8],
+) -> (bool, Digits) {
     let digest = Sha256::new()
         .chain_update(WOTS_LABEL)
         .chain_update(hashes.pk_seed)
@@ -22,10 +27,9 @@ pub(crate) fn digits(hashes: &Hashes, key: Position, message: &Node, counter: &[
         .chain_update(message)
         .chain_update(counter)
         .finalize();
-    // 160 bits do not fill 54 three-bit digits: the last digit ends in two zero bits.
-    let mut padded = [0; N + 1];
-    padded[..N].copy_from_slice(&digest[..N]);
-    core::array::from_fn(|chain| bits(&padded, chain * WOTS_DIGIT_BITS, WOTS_DIGIT_BITS))
+    let digits =
+        core::array::from_fn(|chain| bits(&digest, 1 + chain * WOTS_DIGIT_BITS, WOTS_DIGIT_BITS));
+    (digest[0] & 0x80 == 0, digits)
 }
 
 pub(crate) fn digit_sum(digits: &Digits) -> u32 {
@@ -91,7 +95,7 @@ pub(crate) fn public_key_from_signature(
     message: &Node,
     signature: &mut Reader,
 ) -> Option<Node> {
-    let digits = digits(hashes, key, message, signature.take(WOTS_COUNTER_BYTES));
-    (digit_sum(&digits) == WOTS_DIGIT_SUM)
+    let (clear, digits) = digits(hashes, key, message, signature.take(WOTS_COUNTER_BYTES));
+    (clear && digit_sum(&digits) == WOTS_DIGIT_SUM)
         .then(|| public_key_from_digits(hashes, key, &digits, signature))
 }

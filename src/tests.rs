@@ -5,9 +5,9 @@
 use crate::hash::{fold_path, message_digest, Hashes, Position, Reader};
 use crate::params::{
     FORS_PROOF_BYTES, FORS_TREES, HEIGHTS, N, PUBLIC_KEY_BYTES, SIGNATURE_BYTES, WOTS_BYTES,
-    WOTS_CHAINS, WOTS_COUNTER_BYTES, WOTS_DIGIT_SUM, WOTS_MAX_DIGIT,
+    WOTS_CHAINS, WOTS_COUNTER_BYTES, WOTS_DIGIT_SUM,
 };
-use crate::{fors, verify, wots, SigningKey};
+use crate::{fors, verify, wots, KeyMode, SigningKey};
 use sha2::{Digest, Sha256};
 use std::{
     env, format, fs,
@@ -39,7 +39,7 @@ fn counting_seeds() -> Seeds {
 }
 
 fn key(seeds: Seeds) -> SigningKey {
-    SigningKey::from_seeds(seeds[0], seeds[1], seeds[2])
+    SigningKey::from_seeds(KeyMode::Regular, seeds[0], seeds[1], seeds[2])
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -60,7 +60,6 @@ struct Case {
 /// The values a verifier computes on the way to the root, for debugging an implementation.
 /// Computing them enforces neither the grinding rule nor the digit sum.
 struct Trace {
-    grind: u32,
     fors_leaves: [u32; FORS_TREES],
     hypertree_index: u32,
     fors_public_key: [u8; N],
@@ -68,26 +67,34 @@ struct Trace {
     counters: [u32; HEIGHTS.len()],
     /// The sum of the digits that each counter gives.
     digit_sums: [u32; HEIGHTS.len()],
+    leading_zero: [bool; HEIGHTS.len()],
+    omitted_siblings: Vec<String>,
     layer_roots: [[u8; N]; HEIGHTS.len()],
 }
 
 fn trace(public_key: &[u8; PUBLIC_KEY_BYTES], message: &[u8], signature: &[u8]) -> Trace {
     let hashes = Hashes::new(public_key[..N].try_into().unwrap());
     let mut signature = Reader(signature);
-    let digest = message_digest(&signature.node(), public_key, message);
+    let binding = crate::hash::binding_digest(public_key, message);
+    let digest = message_digest(&signature.node(), public_key, &binding);
     let fors_public_key = fors::public_key_from_signature(&hashes, &digest, &mut signature);
     let mut signed = fors_public_key;
     let mut index = digest.index;
     let mut counters = [0; HEIGHTS.len()];
+    let mut leading_zero = [false; HEIGHTS.len()];
+    let mut omitted_siblings = Vec::new();
     let mut digit_sums = [0; HEIGHTS.len()];
     let layer_roots = core::array::from_fn(|layer| {
         let key = Position::new(layer, index);
         let counter = signature.take(WOTS_COUNTER_BYTES);
-        let digits = wots::digits(&hashes, key, &signed, counter);
+        let (clear, digits) = wots::digits(&hashes, key, &signed, counter);
+        leading_zero[layer] = clear;
         counters[layer] = u32::from_be_bytes(counter.try_into().unwrap());
         digit_sums[layer] = wots::digit_sum(&digits);
         let leaf = wots::public_key_from_digits(&hashes, key, &digits, &mut signature);
         let path = signature.take(HEIGHTS[layer] * N);
+        let live_height = [7, 7, 9][layer];
+        omitted_siblings.extend(path[live_height * N..].chunks_exact(N).map(hex));
         signed = fold_path(&hashes, leaf, key.leaf, path, |height, index| {
             key.tree_node(height, index)
         });
@@ -95,12 +102,13 @@ fn trace(public_key: &[u8; PUBLIC_KEY_BYTES], message: &[u8], signature: &[u8]) 
         signed
     });
     Trace {
-        grind: digest.grind,
         fors_leaves: digest.fors_leaves,
         hypertree_index: digest.index,
         fors_public_key,
         counters,
         digit_sums,
+        leading_zero,
+        omitted_siblings,
         layer_roots,
     }
 }
@@ -110,7 +118,6 @@ const DIGIT_SUM_CASES: [&str; HEIGHTS.len()] = [
     "digit-sum-wrong-in-layer-0",
     "digit-sum-wrong-in-layer-1",
     "digit-sum-wrong-in-layer-2",
-    "digit-sum-wrong-in-layer-3",
 ];
 
 fn cases() -> Vec<Case> {
@@ -170,32 +177,48 @@ fn cases() -> Vec<Case> {
         });
     };
 
+    let mut wrong_inner = signer.sign(b"another message");
+    wrong_inner[SIGNATURE_BYTES - 48..].copy_from_slice(&signature[SIGNATURE_BYTES - 48..]);
     invalid(
-        "grinding-bits-not-zero",
-        "Signed with a randomizer whose eight grinding bits are not zero. Every hash in the \
-         signature is consistent and it recovers the right root, so only the grinding rule \
-         rejects it.",
+        "wrong-inner-message",
+        "Correct binding trailer with an inner signature over a different digest.",
         &public_key,
         &message,
-        &signer.sign_with(
-            &message,
-            |grind| grind != 0,
-            |_layer, sum| sum == WOTS_DIGIT_SUM,
-        ),
+        &wrong_inner,
+    );
+    invalid(
+        "missing-binding",
+        "All inner fields present, with the binding omitted.",
+        &public_key,
+        &message,
+        &signature[..SIGNATURE_BYTES - 48],
     );
     for (layer, name) in DIGIT_SUM_CASES.into_iter().enumerate() {
         invalid(
             name,
-            "Signed with a counter whose digits do not add up to 229 in one hypertree layer \
+            "Signed with a counter whose digits do not add up to 232 in one hypertree layer \
              (0 is the bottom layer). Every hash in the signature is consistent and it \
              recovers the right root, so only the digit-sum rule rejects it.",
             &public_key,
             &message,
-            &signer.sign_with(
-                &message,
-                |grind| grind == 0,
-                |at, sum| (sum == WOTS_DIGIT_SUM) != (at == layer),
-            ),
+            &signer.sign_with(&message, |at, clear, sum| {
+                clear && ((sum == WOTS_DIGIT_SUM) != (at == layer))
+            }),
+        );
+    }
+
+    for (layer, name) in ["high-bit-bottom", "high-bit-middle", "high-bit-top"]
+        .into_iter()
+        .enumerate()
+    {
+        invalid(
+            name,
+            "All digits sum to 232, but the leading digest bit is set in this layer.",
+            &public_key,
+            &message,
+            &signer.sign_with(&message, |at, clear, sum| {
+                sum == WOTS_DIGIT_SUM && (clear != (at == layer))
+            }),
         );
     }
 
@@ -230,6 +253,11 @@ fn cases() -> Vec<Case> {
             "hypertree-path-changed",
             "One bit of the first hypertree sibling changed.",
             first_wots + WOTS_BYTES,
+        ),
+        (
+            "pruned-sibling-changed",
+            "Changed the last omitted sibling of the top authentication path.",
+            SIGNATURE_BYTES - 49,
         ),
         (
             "last-byte-changed",
@@ -318,6 +346,21 @@ fn json(cases: &[Case]) -> String {
             let public_key = case.public_key.as_slice().try_into().unwrap();
             let trace = trace(public_key, &case.message, &case.signature);
             let roots: Vec<_> = trace.layer_roots.iter().map(|r| hex(r)).collect();
+            let custody = case.name == "custody-high-position";
+            fields.push((
+                "mode",
+                format!("\"{}\"", if custody { "custody" } else { "regular" }),
+            ));
+            if !custody {
+                fields.push((
+                    "omitted_siblings",
+                    format!("[\"{}\"]", trace.omitted_siblings.join("\", \"")),
+                ));
+            }
+            fields.push((
+                "buff_digest",
+                format!("\"{}\"", hex(&case.signature[SIGNATURE_BYTES - 48..])),
+            ));
             fields.extend([
                 ("sk_seed", format!("\"{}\"", hex(&sk_seed))),
                 ("sk_prf", format!("\"{}\"", hex(&sk_prf))),
@@ -355,7 +398,32 @@ fn vector_files() -> Vec<(String, Vec<u8>)> {
         files.push((format!("{number}.sig"), signature.to_vec()));
     }
     files.push(("SHA256SUMS".to_string(), sums.into_bytes()));
-    files.push(("kat.json".to_string(), json(&cases()).into_bytes()));
+    let mut cases = cases();
+    let seeds = counting_seeds();
+    let custody = SigningKey::from_seeds(KeyMode::Custody, seeds[0], seeds[1], seeds[2]);
+    let public_key = custody.public_key();
+    let (message, signature) = (0u32..)
+        .find_map(|i| {
+            let message = fixture_message(i);
+            let signature = custody.sign(&message);
+            let info = trace(&public_key, &message, &signature);
+            (info.hypertree_index >= 1 << 31).then_some((message, signature))
+        })
+        .unwrap();
+    assert!(verify(&public_key, &message, &signature));
+    let serial = SigningKey::build(KeyMode::Custody, seeds[0], seeds[1], seeds[2], 1);
+    assert_eq!(serial.public_key(), public_key);
+    assert_eq!(serial.sign(&message), signature);
+    cases.push(Case {
+        name: "custody-high-position",
+        comment: "Full top tree, position bit 31 set.",
+        valid: true,
+        public_key: public_key.to_vec(),
+        message,
+        signature: signature.to_vec(),
+        seeds: Some(seeds),
+    });
+    files.push(("kat.json".to_string(), json(&cases).into_bytes()));
     files
 }
 
@@ -404,16 +472,20 @@ fn each_rule_case_breaks_only_its_rule() {
         trace
     };
 
-    let grinding = trace_of("grinding-bits-not-zero");
-    assert_ne!(grinding.grind, 0);
-    assert_eq!(grinding.digit_sums, [WOTS_DIGIT_SUM; HEIGHTS.len()]);
-
     for (layer, name) in DIGIT_SUM_CASES.into_iter().enumerate() {
         let trace = trace_of(name);
-        assert_eq!(trace.grind, 0, "{name}");
+        assert!(trace.leading_zero.iter().all(|&clear| clear));
         for (at, sum) in trace.digit_sums.into_iter().enumerate() {
             assert_eq!(sum == WOTS_DIGIT_SUM, at != layer, "{name}, layer {at}");
         }
+    }
+    for (layer, name) in ["high-bit-bottom", "high-bit-middle", "high-bit-top"]
+        .into_iter()
+        .enumerate()
+    {
+        let trace = trace_of(name);
+        assert_eq!(trace.digit_sums, [WOTS_DIGIT_SUM; HEIGHTS.len()]);
+        assert_eq!(trace.leading_zero, core::array::from_fn(|at| at != layer));
     }
 }
 
@@ -421,8 +493,8 @@ fn each_rule_case_breaks_only_its_rule() {
 fn signs_and_verifies_messages_of_many_lengths() {
     let signer = key(counting_seeds());
     let public_key = signer.public_key();
-    // 31/32 and 47/48 bytes sit on the SHA-512 padding and block edges of the message hash.
-    for length in [0, 1, 31, 32, 36, 47, 48, 49, 111, 112, 300] {
+    // The 60-byte binding prefix puts 51/52 and 67/68 on SHA-384 padding and block edges.
+    for length in [0, 1, 31, 32, 36, 47, 48, 49, 51, 52, 67, 68, 111, 112, 300] {
         let message: Vec<u8> = (0..length).map(|i| i as u8).collect();
         let signature = signer.sign(&message);
         assert!(verify(&public_key, &message, &signature), "length {length}");
@@ -437,13 +509,22 @@ fn signs_and_verifies_messages_of_many_lengths() {
 }
 
 #[test]
-fn digits_are_base_8_and_the_last_ends_in_two_zero_bits() {
-    let hashes = Hashes::new(&[7; N]);
+fn digits_skip_exactly_the_leading_bit() {
+    let seed = [7; N];
+    let hashes = Hashes::new(&seed);
     let key = Position::new(1, 12345);
     for counter in 0..64u32 {
-        let digits = wots::digits(&hashes, key, &[9; N], &counter.to_be_bytes());
-        assert!(digits.iter().all(|&digit| digit <= WOTS_MAX_DIGIT));
-        // 54 digits hold 162 bits and the hash supplies 160.
-        assert_eq!(digits[WOTS_CHAINS - 1] & 3, 0);
+        let c = counter.to_be_bytes();
+        let (clear, digits) = wots::digits(&hashes, key, &[9; N], &c);
+        let digest = Sha256::new()
+            .chain_update(crate::params::WOTS_LABEL)
+            .chain_update(seed)
+            .chain_update(key.address(crate::hash::Kind::WotsChain, [key.leaf, 0, 0]))
+            .chain_update([9; N])
+            .chain_update(c)
+            .finalize();
+        assert_eq!(clear, digest[0] & 0x80 == 0);
+        assert_eq!(digits[0], (digest[0] as u32 >> 4) & 7);
+        assert_eq!(digits[WOTS_CHAINS - 1], digest[N - 1] as u32 & 7);
     }
 }

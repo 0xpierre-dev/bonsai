@@ -50,6 +50,7 @@ pub enum Instruction {
     Nop,
     Next,
     Setup,
+    UpperSiblings,
     TopLeaves,
     PublicKey,
     Start,
@@ -72,9 +73,10 @@ impl TryFrom<ApduHeader> for Instruction {
             (0x24, 0, 0) => Ok(Instruction::Setup),
             (0x25, 0, 0) => Ok(Instruction::Start),
             (0x26, part @ 0..=1, 0) => Ok(Instruction::TopPath { more: part == 1 }),
+            (0x2c, 0, 0) => Ok(Instruction::UpperSiblings),
             (0x27, 0, 0) => Ok(Instruction::TopLeaves),
             (0x28, 0, 0) => Ok(Instruction::PublicKey),
-            (0x03 | 0x21 | 0x24..=0x2b, _, _) => Err(AppSW::WrongP1P2),
+            (0x03 | 0x21 | 0x24..=0x2c, _, _) => Err(AppSW::WrongP1P2),
             _ => Err(AppSW::InsNotSupported),
         }
     }
@@ -85,7 +87,7 @@ fn home() -> NbglHomeAndSettings {
         NbglGlyph::from_include(include_gif!("glyphs/home_nano_nbgl.png", NBGL));
 
     NbglHomeAndSettings::new().glyph(&GLYPH).infos(
-        "ZPQ Test Keys",
+        "ZPQ 7860 Test",
         env!("CARGO_PKG_VERSION"),
         "Valar Group",
     )
@@ -130,6 +132,7 @@ fn handle_apdu<'a>(
         ins,
         Instruction::Nop
             | Instruction::Next
+            | Instruction::UpperSiblings
             | Instruction::TopLeaves
             | Instruction::PublicKey
             | Instruction::Fill(_)
@@ -145,6 +148,11 @@ fn handle_apdu<'a>(
             let len = signer.next_chunk(&mut chunk).ok_or(AppSW::NotReady)?;
             let mut response = command.into_response();
             response.append(&chunk[..len])?;
+            Ok(response)
+        }
+        Instruction::UpperSiblings => {
+            let mut response = command.into_response();
+            response.append(&signer.upper_siblings().ok_or(AppSW::NotReady)?)?;
             Ok(response)
         }
         Instruction::Setup => {

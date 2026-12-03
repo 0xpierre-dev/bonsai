@@ -1,0 +1,8 @@
+{
+  "steps": [{"name": "format", "argv": ["cargo", "fmt", "--check"]}],
+  "focused": [
+    {"name": "reference-vectors", "paths": ["src/**", "vectors/**"], "argv": ["cargo", "test", "--locked"]},
+    {"name": "independent-verifier", "paths": ["host/verify.py", "host/test_*.py"], "argv": ["python3", "-m", "unittest", "discover", "-s", "host"]},
+    {"name": "ledger-cache-signatures", "paths": ["ledger/src/**", "host/sign_fixture.py"], "argv": ["bash", "ledger/check-fixture.sh"]}
+  ]
+}

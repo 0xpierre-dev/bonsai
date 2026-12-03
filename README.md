@@ -2,7 +2,7 @@
 
 An experimental post-quantum signature scheme proposed for Zcash transparent outputs. The name stands for Zcash post-quantum, SHA-2, 160-bit hashes.
 
-It is hash-based and follows SLH-DSA (FIPS 205), with parameters chosen so a hardware wallet can sign: 20-byte tree nodes, a 40-byte public key and an 8,136-byte signature. It makes two changes to the construction, both from SPHINCS+C: one-time signatures use a fixed digit sum in place of a checksum, and eight bits of the message digest must be zero.
+A public key is **40 bytes** and a signature is **7,860 bytes**, including a 48-byte SHA-384 binding between the public key and the message. A hardware wallet prepares 512 one-time keys. A custody signer prepares 65,536 to support a longer signing lifetime. Both produce signatures for the same verifier.
 
 **Status: research.** There is no security proof for this parameter set and no outside review. The only keys in this repository are public test keys. Do not protect anything of value with it.
 
@@ -19,7 +19,10 @@ Expected output: `Signature verified.`
 As a library, `zpq_sha2_160::verify(public_key, message, signature) -> bool` takes byte slices and needs no allocator or standard library. `zpq_sha2_160::SigningKey` is the reference signer:
 
 ```rust
-let key = zpq_sha2_160::SigningKey::from_seeds(sk_seed, sk_prf, pk_seed);
+use zpq_sha2_160::{KeyMode, SigningKey};
+
+let (sk_seed, sk_prf, pk_seed) = ([1; 20], [2; 20], [3; 20]); // Public example only.
+let key = SigningKey::from_seeds(KeyMode::Regular, sk_seed, sk_prf, pk_seed);
 let signature = key.sign(b"message");
 assert!(zpq_sha2_160::verify(&key.public_key(), b"message", &signature));
 ```
@@ -29,10 +32,13 @@ assert!(zpq_sha2_160::verify(&key.public_key(), b"message", &signature));
 | | |
 | --- | --- |
 | Hash width | 160 bits, SHA-256 and SHA-512 truncated |
-| FORS | 16 trees of height 9, plus 8 grinding bits |
-| Hypertree | 4 layers of heights 9, 6, 7, 7 from the top |
-| One-time signatures | 54 chains of 7 steps, digits adding up to 229, no checksum chains |
-| Design budget | 2^26 signatures per key, at about 132 bits of classical security |
+| FORS | 18 trees of height 10, zero grinding bits |
+| Hypertree | 3 layers of heights 16, 8, 8 from the top |
+| One-time signatures | 53 chains of 7 steps, leading digest bit zero, digit sum 232, no checksum chains |
+| Signature binding | SHA-384 over a scheme label, public key and message |
+| Modeled FORS lifetime at 160 classical bits | About 2^21.48 signatures for a regular key and 2^28.78 for a custody key |
+
+On a physical Nano S Plus, regular setup took 20.33 s and signing took 23.96 s at p90 (30 signatures). On four x86-64 vCPUs without SHA-NI, custody setup took 3.13 s at the median and signing took 142.66 ms at p90 (90 signatures). [Measurements and raw samples](docs/measurements.md)
 
 ## Tests
 

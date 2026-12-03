@@ -78,6 +78,10 @@ impl Signer {
         self.session.as_ref().map(|(key, _)| key.public_key())
     }
 
+    pub fn upper_siblings(&self) -> Option<[u8; 7 * N]> {
+        Some(self.session.as_ref()?.0.upper_siblings())
+    }
+
     pub fn start(&mut self, iteration: u32) -> Option<u16> {
         let (key, current) = self.session.as_mut()?;
         *current = None;
@@ -90,7 +94,7 @@ impl Signer {
         Some(index)
     }
 
-    pub fn fill_cache(&mut self, layer: u8) -> Option<([u8; 7 * N + 32], usize)> {
+    pub fn fill_cache(&mut self, layer: u8) -> Option<([u8; 8 * N + 32], usize)> {
         if self.sent != self.piece_len {
             return None;
         }

@@ -2,7 +2,7 @@
 use crate::params::{
     FORS_HEIGHT, FORS_TREES, GRIND_BITS, HEIGHTS, MESSAGE_LABEL, N, PUBLIC_KEY_BYTES, TOTAL_HEIGHT,
 };
-use sha2::{Digest, Sha256, Sha512};
+use sha2::{Digest, Sha256, Sha384, Sha512};
 
 pub(crate) type Node = [u8; N];
 pub(crate) type Address = [u8; 22];
@@ -57,7 +57,7 @@ impl Position {
         self.address(Kind::Tree, [0, height, index])
     }
 
-    /// Address of a FORS node. `index` counts across all sixteen trees at that height.
+    /// Address of a FORS node. `index` counts across all FORS trees at that height.
     pub(crate) fn fors_node(self, height: u32, index: u32) -> Address {
         self.address(Kind::Fors, [self.leaf, height, index])
     }
@@ -127,8 +127,20 @@ pub(crate) struct MessageDigest {
     pub fors_leaves: [u32; FORS_TREES],
     /// A signature is valid only if these bits are zero.
     pub grind: u32,
-    /// Index of the FORS key among the `2^29` bottom leaves.
+    /// Index of the FORS key among the `2^32` bottom leaves.
     pub index: u32,
+}
+
+pub(crate) fn binding_digest(
+    public_key: &[u8; PUBLIC_KEY_BYTES],
+    message: &[u8],
+) -> [u8; crate::params::BUFF_BYTES] {
+    Sha384::new()
+        .chain_update(b"ZPQ-SHA2-160/BUFF/v1")
+        .chain_update(public_key)
+        .chain_update(message)
+        .finalize()
+        .into()
 }
 
 pub(crate) fn message_digest(
@@ -151,8 +163,8 @@ pub(crate) fn message_digest(
     let fors_bits = FORS_TREES * FORS_HEIGHT;
     MessageDigest {
         fors_leaves: core::array::from_fn(|tree| bits(&digest, tree * FORS_HEIGHT, FORS_HEIGHT)),
-        grind: bits(&digest, fors_bits, GRIND_BITS),
-        index: bits(&digest, fors_bits + GRIND_BITS, TOTAL_HEIGHT),
+        grind: bits(&digest, fors_bits + TOTAL_HEIGHT, GRIND_BITS),
+        index: bits(&digest, fors_bits, TOTAL_HEIGHT),
     }
 }
 

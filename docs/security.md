@@ -1,53 +1,28 @@
 # Security notes
 
-ZPQ-SHA2-160 has no security proof of its own and has not been reviewed outside Valar Group. The figures below are estimates under the usual assumptions for this family of schemes. Read them as design targets, not as guarantees.
+This research profile targets 160-bit classical hash preimage resistance. Its two signing lifetimes come from a model of FORS secret reuse. The figures describe one component of the scheme. A whole-scheme reduction and independent security review remain open.
 
-## What is claimed
+## Signing lifetime
 
-Two things bound the cost of a forgery: the width of the hashes, and how often one key has signed.
+| Signer | Possible FORS positions | Required lifetime | Modeled signatures at the 160-bit crossing |
+| --- | ---: | ---: | ---: |
+| Regular, 7, 1 and 1 bits pruned | 2^23 | 2^21 | 2^21.48 |
+| Custody, all layers unpruned | 2^32 | 2^28 | 2^28.78 |
 
-| Attack | Classical work | Quantum estimate |
-| --- | --- | --- |
-| Invert or find a second preimage of a 160-bit node (chains, tree nodes, one-time keys) | 2^160 | 2^80 |
-| Forge through reused FORS secrets, key with at most 2^13 signatures | above 2^160 | above 2^80 |
-| Same, key with 2^20 signatures | 2^149 | 2^75 |
-| Same, key with 2^24 signatures | 2^139 | 2^70 |
-| Same, key with 2^26 signatures (the design budget) | 2^132 | 2^66 |
-| Same, key with 2^28 signatures | 2^123 | 2^62 |
-| Same, key with 2^30 signatures | 2^111 | 2^55 |
+Signing exposes one of 1,024 secrets in each of eighteen FORS trees at a selected position. Reusing a position increases coverage of each tree. The Bonsai estimate averages over signing randomness, with its pruning model for regular keys. These crossings concern an attacker seeking a fresh digest covered by previously exposed secrets. They are expected-model figures. Individual signing histories vary. The signer is stateless and does not count or enforce these budgets. [Parameter study](https://pq-transparent.valargroup.dev/)
 
-The quantum column halves the exponent, which is what Grover's search gives when nothing limits circuit depth. It is a rough guide, not an analysis.
+## Key separation and message binding
 
-A key that stays within 2^26 signatures therefore keeps at least 132 bits against a classical attacker. A key that signs a few thousand times is limited only by the 160-bit hashes.
+Mode and role enter the HMAC derivation of each secret seed, so restoring the same inputs in different modes yields distinct one-time secrets. The profile label separates these secrets from the earlier 8,100-byte construction. Regular setup commits to seven derived right siblings in the top tree. Each lower tree uses one derived right sibling. Their HMAC inputs include the layer, tree number, node height and index. The device checks the complete path against its own root before it releases any signature bytes. The pruning model motivates the size of the live subtree. A security reduction for these particular derived siblings remains open.
 
-## The signature budget
+The signer computes the SHA-384 commitment to the public key and message, signs that commitment and appends it. Verification checks both the commitment and the inner signature. Binding to a different key or message through the same commitment requires a hash collision. The 48-byte digest and the 20-byte tree nodes serve different purposes. [BUFF construction](https://eprint.iacr.org/2020/1525)
 
-Each signature reveals one secret in each of sixteen FORS trees of one FORS key. The message digest picks that key among 2^29, so two signatures rarely share one. When they do, an attacker knows more secrets of that key, and a forgery needs a digest whose sixteen indices all land on revealed secrets and whose eight grinding bits are zero.
+## Assumptions and limits
 
-The FORS rows of the table are the model published with the [parameter study](https://pq-transparent.valargroup.dev/): digests are independent and uniform, each of the 2^29 keys is used a binomial number of times, and the reported figure is a bound that holds for 999 of 1,000 keys (a one-sided Cantelli bound on the per-key average). The plain expectation over keys is higher: 135 bits at 2^26 signatures against the 132 quoted.
-
-Three points follow.
-
-- **Nothing enforces the budget.** Signing is stateless and a key keeps working past 2^26 signatures. Security falls by about four bits per doubling near the budget and faster beyond it.
-- **132 bits is close to 128.** Against an attacker making 2^118 hash calls a year, a key at its full budget is forged with probability about 1 in 21,600 a year. A 128-bit scheme under the same attacker is 1 in 1,024, and a key limited by the 160-bit hashes is 1 in 4.4 trillion.
-- **Grinding adds eight bits.** The signer pays for it once, about 256 randomizer attempts. A forger pays it on every attempt.
-
-The fixed digit sum of the one-time signatures does not enter these figures. It replaces the checksum and gives the same protection: a forger who raises one digit must lower another, which needs a preimage of a 160-bit chain value.
-
-## Assumptions
-
-- SHA-256 and SHA-512, truncated to 160 bits and keyed by the public seed and an address, behave as the tweakable hash functions the SPHINCS+ analysis needs: a pseudorandom function for secrets, and second-preimage resistance across many targets for chains and trees.
-- HMAC-SHA-512 is a pseudorandom function, so randomizers are unpredictable to anyone without SK.prf. Without that, an attacker choosing messages could aim signatures at one FORS key.
-- The chains, the Merkle trees and FORS are those of FIPS 205 and inherit its analysis (Bernstein et al., The SPHINCS+ Signature Framework, CCS 2019; Hülsing and Kudinov, Recovering the Tight Security Proof of SPHINCS+, Asiacrypt 2022).
-- The fixed digit sum and the grinding rule are analysed as WOTS+C and FORS+C in the SPHINCS+C paper. The hash that produces the digits must behave like a random function of the signed node and the counter: an attacker who could steer it toward chosen digits could reuse revealed chain values.
-
-## What is not established
-
-- No reduction has been written for this parameter set. A 20-byte node with this mix of SHA-256 and SHA-512 is not a FIPS 205 parameter set, and the proofs cited above have not been re-derived for it.
-- The digit hash shares address type 0 with the first step of chain 0. The two are kept apart by their prefixes and input lengths, not by the address, which is sound today and easy to break in a later edit.
-- Quantum security beyond the Grover estimates above.
-- Security when many keys are attacked at once. Every hash includes the public seed, which is the standard defence, but no bound is stated here.
-- Whether 2^26 signatures and 132 bits are the right targets for Zcash. They are choices of the parameter study.
+- The tree hashes require pseudorandom secret derivation and second-preimage resistance across addressed targets. The raw 160-bit preimage exponent alone does not bound the complete construction.
+- The HMAC-derived randomizer is assumed unpredictable to a chosen-message adversary. Regular signing accepts one in 512 positions on average. Custody accepts its first position. Ordinary FORS grinding is zero in both modes.
+- Every valid one-time signature requires a zero leading digit-hash bit and digit sum 232 across the remaining 53 digits. Raising one digit requires lowering another, which requires a chain preimage. The digit hash shares an address type with a chain step, with distinct input lengths and prefixes. [SPHINCS+C](https://csrc.nist.gov/csrc/media/Events/2022/fourth-pqc-standardization-conference/documents/papers/sphincs-plus-c-pqc2022.pdf)
+- Quantum, multi-key and whole-scheme bounds remain open. The [existing Lean proof PR](https://github.com/valargroup/pq-transparent-hash-scheme/pull/5) concerns an earlier profile. The leading-bit rule, fixed sum and pruning at all three layers require analysis for this construction.
 
 ## Signing devices
 

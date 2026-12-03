@@ -2,7 +2,7 @@
 import argparse
 from pathlib import Path
 
-from sign_fixture import setup_key, sign
+from sign_fixture import path_for, setup_key, sign
 from transport import ApduError, App, SpeculosTransport
 
 
@@ -49,12 +49,18 @@ def check(port):
 
     pk, top = setup()
     expect_status(lambda: app.send(0x27), 0x6985)
-    for ins in (0x03, 0x21, 0x27, 0x28, 0x29, 0x2b):
+    for ins in (0x03, 0x21, 0x27, 0x28, 0x29, 0x2b, 0x2c):
         expect_status(lambda: app.send(ins, data=b"x"), 0x6e03)
     number = 130
-    app.send(0x25, data=number.to_bytes(4, "big"))
+    leaf = int.from_bytes(app.send(0x25, data=number.to_bytes(4, "big")), "big")
     expect_status(lambda: app.send(0x21), 0x6985)
     expect_status(lambda: app.send(0x26, data=bytes(180)), 0x6a80)
+    expect_status(lambda: app.send(0x21), 0x6985)
+
+    altered = bytearray(path_for(top, leaf))
+    altered[-1] ^= 1
+    app.send(0x26, p1=1, data=altered[:240])
+    expect_status(lambda: app.send(0x26, data=altered[240:]), 0x6a80)
     expect_status(lambda: app.send(0x21), 0x6985)
 
     expected = (vectors / "130.sig").read_bytes()
@@ -77,7 +83,11 @@ def check(port):
         raise ValueError("expected a fresh fill for each stale certificate")
     if any(tag == old_tags[key] for key, (_, tag) in cache.items()):
         raise ValueError("stale authentication tag survived a new key setup")
-    print("Vector 130 reproduced with empty and populated caches. Stale certificates rejected.")
+    for number in range(131, 140):
+        signature = sign(app, pk, top, cache, number)
+        if signature != (vectors / f"{number}.sig").read_bytes():
+            raise ValueError(f"signature {number} differs from the reference vector")
+    print("All ten fixture signatures reproduced. Vector 130 reproduced with empty and populated caches. Stale certificates rejected.")
 
 
 if __name__ == "__main__":

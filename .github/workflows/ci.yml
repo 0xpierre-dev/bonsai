@@ -51,10 +51,6 @@ jobs:
             sleep 2
           done
           python3 host/check_emulator.py
-          for number in 130 139; do
-            python3 host/sign_fixture.py "$number" "$RUNNER_TEMP/$number.sig"
-            cmp "$RUNNER_TEMP/$number.sig" "vectors/$number.sig"
-          done
       - name: Emulator log
         if: failure()
         run: tail -n 100 emulator.log

@@ -8,7 +8,8 @@ publish = false
 description = "ZPQ-SHA2-160, an experimental hash-based signature scheme for Zcash transparent outputs"
 
 [features]
-default = ["sign"]
+default = ["std"]
+std = ["sign"]
 # Key generation and signing. Verification alone needs no allocator.
 sign = ["dep:hmac", "dep:zeroize"]
 
@@ -20,3 +21,7 @@ zeroize = { version = "1.8", default-features = false, optional = true }
 # Building a key and signing take a few hundred thousand hashes.
 [profile.test]
 opt-level = 3
+
+[[example]]
+name = "custody_timing"
+required-features = ["std"]

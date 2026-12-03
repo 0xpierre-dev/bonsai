@@ -71,7 +71,7 @@ pub(super) struct HmacBlocks {
 }
 
 impl HmacBlocks {
-    pub(super) fn new(key: &Key, msg: &[u8; 36]) -> Self {
+    pub(super) fn new(key: &Key, msg: &[u8; 48]) -> Self {
         let mut ipad = Aligned([0x36; 128]);
         let mut opad = Aligned([0x5c; 128]);
         for (i, &byte) in key.sk_prf.0.iter().enumerate() {
@@ -79,10 +79,10 @@ impl HmacBlocks {
             opad.0[i] ^= byte;
         }
         let offset = N + MESSAGE_LABEL.len();
-        let mut counter = padded(offset + 36 + 4, 128);
+        let mut counter = padded(offset + 48 + 4, 128);
         counter.0[..N].copy_from_slice(key.pk_seed.as_ref());
         counter.0[N..offset].copy_from_slice(MESSAGE_LABEL);
-        counter.0[offset..offset + 36].copy_from_slice(msg);
+        counter.0[offset..offset + 48].copy_from_slice(msg);
         Self {
             inner: compress(initial(), &ipad),
             outer: compress(initial(), &opad),
@@ -92,7 +92,7 @@ impl HmacBlocks {
     }
 
     pub(super) fn candidate(&mut self, value: [u8; 4]) -> Node {
-        let offset = N + MESSAGE_LABEL.len() + 36;
+        let offset = N + MESSAGE_LABEL.len() + 48;
         self.counter.0[offset..offset + 4].copy_from_slice(&value);
         self.digest.0[..64].copy_from_slice(&compress(self.inner.clone(), &self.counter).0);
         Array(
@@ -103,25 +103,25 @@ impl HmacBlocks {
     }
 }
 
-/// The message hash. Its first block holds the whole 116-byte input and the padding
-/// marker; the second holds only zeros and the length, so its schedule is a constant.
+/// The message hash. Its first block holds the whole 128-byte input; the padding
+/// marker and length occupy the second block, so its schedule is a constant.
 pub(super) struct PublicBlocks {
     message: Block,
     mgf: Block,
 }
 
 /// Bytes hashed by the inner message hash: randomizer, public key, label, message.
-const PUBLIC_BYTES: usize = 3 * N + MESSAGE_LABEL.len() + 36;
+const PUBLIC_BYTES: usize = 3 * N + MESSAGE_LABEL.len() + 48;
 
 impl PublicBlocks {
-    pub(super) fn new(key: &Key, msg: &[u8; 36]) -> Self {
+    pub(super) fn new(key: &Key, msg: &[u8; 48]) -> Self {
         let offset = 3 * N + MESSAGE_LABEL.len();
         let mut message = Aligned([0; 128]);
         message.0[N..2 * N].copy_from_slice(key.pk_seed.as_ref());
         message.0[2 * N..3 * N].copy_from_slice(&key.root);
         message.0[3 * N..offset].copy_from_slice(MESSAGE_LABEL);
         message.0[offset..PUBLIC_BYTES].copy_from_slice(msg);
-        message.0[PUBLIC_BYTES] = 0x80;
+        debug_assert_eq!(PUBLIC_BYTES, 128);
         let mut mgf = padded(2 * N + 64 + 4, 0);
         mgf.0[N..2 * N].copy_from_slice(key.pk_seed.as_ref());
         Self { message, mgf }
@@ -138,8 +138,9 @@ impl PublicBlocks {
 
 const fn public_final_schedule() -> [u64; 80] {
     let mut words = [0u64; 80];
-    // The input and its padding marker fill the first block; the length does not fit.
-    assert!(PUBLIC_BYTES >= 112 && PUBLIC_BYTES < 128);
+    // The inner input fills exactly one block.
+    assert!(PUBLIC_BYTES == 128);
+    words[0] = 1 << 63;
     words[15] = (PUBLIC_BYTES * 8) as u64;
     let mut i = 16;
     while i < 80 {

@@ -1,12 +1,12 @@
 //! Signature verification.
-use crate::hash::{fold_path, message_digest, Hashes, Node, Position, Reader};
-use crate::params::{HEIGHTS, N, PUBLIC_KEY_BYTES, SIGNATURE_BYTES};
+use crate::hash::{binding_digest, fold_path, message_digest, Hashes, Node, Position, Reader};
+use crate::params::{BUFF_BYTES, HEIGHTS, N, PUBLIC_KEY_BYTES, SIGNATURE_BYTES};
 use crate::{fors, wots};
 
 /// Returns whether `signature` is a valid signature of the exact `message` bytes under
 /// `public_key`.
 ///
-/// A public key is 40 bytes and a signature 8,136 bytes. Any other length is rejected.
+/// A public key is 40 bytes and a signature 7,860 bytes. Any other length is rejected.
 /// Verification never panics and its cost does not depend on the message length beyond
 /// hashing it once.
 #[must_use]
@@ -24,9 +24,14 @@ fn verify_sized(
 ) -> bool {
     let (pk_seed, root) = public_key.split_at(N);
     let hashes = Hashes::new(pk_seed.try_into().expect("public key holds two nodes"));
-    let mut signature = Reader(signature);
+    let (inner, trailer) = signature.split_at(SIGNATURE_BYTES - BUFF_BYTES);
+    let binding = binding_digest(public_key, message);
+    if trailer != binding {
+        return false;
+    }
+    let mut signature = Reader(inner);
 
-    let digest = message_digest(&signature.node(), public_key, message);
+    let digest = message_digest(&signature.node(), public_key, &binding);
     if digest.grind != 0 {
         return false;
     }

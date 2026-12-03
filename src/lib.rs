@@ -8,7 +8,7 @@
 
 #[cfg(feature = "sign")]
 extern crate alloc;
-#[cfg(test)]
+#[cfg(any(test, feature = "std"))]
 extern crate std;
 
 mod fors;
@@ -23,5 +23,5 @@ mod wots;
 
 pub use params::{PUBLIC_KEY_BYTES, SIGNATURE_BYTES};
 #[cfg(feature = "sign")]
-pub use sign::SigningKey;
+pub use sign::{KeyMode, SigningKey};
 pub use verify::verify;

@@ -1,8 +1,9 @@
-//! Authenticated companion cache for the two unpruned bottom trees.
+//! Authenticated companion cache for the two pruned lower trees.
 use super::*;
 
-const MAX_HEIGHT: usize = 7;
-const MAX_LEAVES: usize = 1 << MAX_HEIGHT;
+const MAX_HEIGHT: usize = 8;
+const LIVE_LOWER_HEIGHT: usize = 7;
+const MAX_LEAVES: usize = 1 << LIVE_LOWER_HEIGHT;
 
 impl Key {
     fn cache_tag(&self, secret: &[u8; 32], layer: u8, tree: u32, root: &Node) -> Hmac<Sha256> {
@@ -47,7 +48,7 @@ impl Stream {
     ) -> Option<([u8; MAX_HEIGHT * N + 32], usize, usize)> {
         let (tree, leaf, address) = self.cache_position(layer)?;
         let height = usize::from(HEIGHTS[usize::from(layer)]);
-        let count = 1 << height;
+        let count = MAX_LEAVES;
         let path_bytes = height * N;
         let mut nodes: [Node; MAX_LEAVES] = core::array::from_fn(|_| Node::default());
         for i in 0..count {
@@ -60,7 +61,7 @@ impl Stream {
             nodes[i] = node;
         }
         let mut entry = [0; MAX_HEIGHT * N + 32];
-        for h in 0..height {
+        for h in 0..LIVE_LOWER_HEIGHT {
             entry[h * N..(h + 1) * N].copy_from_slice(&nodes[(leaf as usize >> h) ^ 1]);
             for i in 0..(count >> (h + 1)) {
                 nodes[i] = key.parent(
@@ -72,6 +73,9 @@ impl Stream {
                 );
             }
         }
+        let right = key.surrogate(&address, LIVE_LOWER_HEIGHT);
+        entry[LIVE_LOWER_HEIGHT * N..path_bytes].copy_from_slice(&right);
+        nodes[0] = key.parent(&address, height as u32, 0, &nodes[0], &right);
         entry[path_bytes..path_bytes + 32].copy_from_slice(
             &key.cache_tag(secret, layer, tree, &nodes[0])
                 .finalize()
