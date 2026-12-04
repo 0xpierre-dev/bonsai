@@ -9,9 +9,9 @@ For a reproducible application hash, use a fresh checkout or move an existing `l
 cat ledger/target/nanosplus/release/zpq-fixture.sha256
 ```
 
-The application measured on a device had hash `a3746593ab5810418d4bed620473bd83a0674d3f58a11fe2ce68333d7e6195fe`. It was built at commit 9458f21 with the previous key derivation and message hash, so it signs with different keys and produces 7,860-byte signatures that the current verifier rejects. A build of the current tree in the pinned image gave `1977cc2c87b4d190405ec938d35e083509145c7793f5dfc05c8af3b36ab0f509`. That build has run in Speculos, where it reproduced all ten fixture signatures, but not on a device.
+The application measured on a device had hash `a3746593ab5810418d4bed620473bd83a0674d3f58a11fe2ce68333d7e6195fe`. It was built at commit 9458f21 with the previous key derivation and message hash, so it signs with different keys and produces 7,860-byte signatures that the current verifier rejects. A build of the current tree in the pinned image gives `63b81177e38d2d8779054533ec7921b01f44e7faa669acd10f1e4b0569d1d64a`. That build has run in Speculos, where it reproduced all ten fixture signatures.
 
-The script builds the locked Rust crate with the pinned Ledger image and SDK. It fetches two assembly sources by revision, checks their SHA-256 digests, and checks the transformed SHA-512 input before compiling. Build inputs and firmware outputs live under `ledger/target/`. The ELF is `ledger/target/nanosplus/release/zpq-fixture`. Keep linked images local until the permissions described in [credits](credits.md) are settled.
+The script builds the locked Rust crate with the pinned Ledger image and SDK. Its hashing is this repository's own Rust, with no assembly, built at optimization level 3 for the CPU Ledger's C SDK targets on these chips (`cortex-m35p`, no DSP, soft float, set in `ledger/.cargo/config.toml`). Build inputs and firmware outputs live under `ledger/target/`. The ELF is `ledger/target/nanosplus/release/zpq-fixture`.
 
 To reproduce a signature, run the emulator in one terminal:
 

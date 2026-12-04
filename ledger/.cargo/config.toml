@@ -3,3 +3,10 @@ build-std = ["core", "alloc"]
 build-std-features = ["compiler-builtins-mem"]
 [env]
 HEAP_SIZE = "2048"
+
+# Ledger's C SDK builds every app for these chips with `-mcpu=cortex-m35p+nodsp -msoft-float`
+# (Makefile.defines). Ledger's Rust target specs name no CPU, so give LLVM the same one.
+[target.nanosplus]
+rustflags = ["-C", "target-cpu=cortex-m35p", "-C", "target-feature=-dsp,-fpregs"]
+[target.flex]
+rustflags = ["-C", "target-cpu=cortex-m35p", "-C", "target-feature=-dsp,-fpregs"]
