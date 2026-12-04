@@ -15,6 +15,8 @@ mod backend;
 mod fors;
 mod hash;
 pub mod params;
+#[cfg(any(target_arch = "arm", test))]
+mod sha512;
 #[cfg(feature = "sign")]
 mod sign;
 #[cfg(all(test, feature = "sign"))]

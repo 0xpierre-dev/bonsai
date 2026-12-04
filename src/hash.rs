@@ -1,5 +1,5 @@
 //! Hash functions, hash addresses and the Merkle path fold shared by signing and verification.
-use crate::backend::{Backend, State};
+use crate::backend::{compress, Backend, State};
 use crate::params::{
     DIGEST_LABEL, FORS_HEIGHT, FORS_TREES, GRIND_BITS, HEIGHTS, MESSAGE_LABEL, N, PUBLIC_KEY_BYTES,
     TOTAL_HEIGHT,
@@ -71,7 +71,19 @@ pub(crate) struct Hashes<B: Backend> {
     pub pk_seed: Node,
     short: B::Short,
     long: B::Long,
+    /// SHA-256 and SHA-512 states after the padded public seed, for the direct paths.
+    short_mid: [u32; 8],
+    long_mid: [u64; 8],
 }
+
+/// Bytes of an address.
+const ADDRESS_BYTES: usize = core::mem::size_of::<Address>();
+/// Bytes F hashes after the seed block: an address and a node.
+const F_TAIL: usize = ADDRESS_BYTES + N;
+/// Bytes a tree parent hashes after the seed block: an address and two nodes.
+const T2_TAIL: usize = ADDRESS_BYTES + 2 * N;
+// Each tail, its 0x80 pad byte and the bit length fit in the one block after the seed block.
+const _: () = assert!(F_TAIL + 1 + 8 <= 64 && T2_TAIL + 1 + 16 <= 128);
 
 impl<B: Backend> Hashes<B> {
     pub(crate) fn new(pk_seed: &Node) -> Self {
@@ -81,10 +93,16 @@ impl<B: Backend> Hashes<B> {
         padded[..N].copy_from_slice(pk_seed);
         short.update(&padded[..64]);
         long.update(&padded);
+        let mut short_mid = compress::SHA256_IV;
+        compress::sha256(&mut short_mid, padded[..64].try_into().expect("one block"));
+        let mut long_mid = compress::SHA512_IV;
+        compress::sha512(&mut long_mid, &padded);
         Self {
             pk_seed: *pk_seed,
             short,
             long,
+            short_mid,
+            long_mid,
         }
     }
 
@@ -92,6 +110,18 @@ impl<B: Backend> Hashes<B> {
     pub(crate) fn f(&self, address: Address, value: &Node) -> Node {
         #[cfg(feature = "trace")]
         crate::trace::count_f();
+        if B::DIRECT {
+            // The input after the seed block is one final block: the address, the value, the
+            // 0x80 pad byte and the bit length of everything hashed.
+            let mut block = [0; 64];
+            block[..ADDRESS_BYTES].copy_from_slice(&address);
+            block[ADDRESS_BYTES..F_TAIL].copy_from_slice(value);
+            block[F_TAIL] = 0x80;
+            block[56..].copy_from_slice(&(((64 + F_TAIL) * 8) as u64).to_be_bytes());
+            let mut state = self.short_mid;
+            compress::sha256(&mut state, &block);
+            return compress::node256(&state);
+        }
         truncate(&self.short.clone().hash(&[&address, value]))
     }
 
@@ -99,6 +129,18 @@ impl<B: Backend> Hashes<B> {
     pub(crate) fn t(&self, address: Address, nodes: &[Node]) -> Node {
         #[cfg(feature = "trace")]
         crate::trace::count_t(address.len() + nodes.len() * N);
+        if B::DIRECT && nodes.len() == 2 {
+            // A tree parent is one final block after the seed block, laid out as in `f`.
+            let mut block = [0; 128];
+            block[..ADDRESS_BYTES].copy_from_slice(&address);
+            block[ADDRESS_BYTES..ADDRESS_BYTES + N].copy_from_slice(&nodes[0]);
+            block[ADDRESS_BYTES + N..T2_TAIL].copy_from_slice(&nodes[1]);
+            block[T2_TAIL] = 0x80;
+            block[112..].copy_from_slice(&(((128 + T2_TAIL) * 8) as u128).to_be_bytes());
+            let mut state = self.long_mid;
+            compress::sha512(&mut state, &block);
+            return compress::node512(&state);
+        }
         truncate(&self.long.clone().hash(&[&address, nodes.as_flattened()]))
     }
 }
