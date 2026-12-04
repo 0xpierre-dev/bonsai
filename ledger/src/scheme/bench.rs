@@ -124,13 +124,11 @@ impl Portable {
         truncate(&short.chain_update(value).finalize())
     }
 
-    /// T: SHA-512 over the seed block, `address` and `nodes`.
-    fn t(&self, address: &impl Address, nodes: &[Node]) -> Node {
-        let mut long = self.long.clone().chain_update(address.compressed());
-        for node in nodes {
-            long.update(node);
-        }
-        truncate(&long.finalize())
+    /// T: SHA-512 over the seed block, `address` and the nodes' bytes, which the reference signer
+    /// hashes as one slice.
+    fn t(&self, address: &impl Address, nodes: &[u8]) -> Node {
+        let long = self.long.clone().chain_update(address.compressed());
+        truncate(&long.chain_update(nodes).finalize())
     }
 
     /// The secret start of chain `chain` of the one-time key at `address`.
@@ -153,10 +151,11 @@ impl Portable {
 
     /// The public leaf of the one-time key at `address`: its chain ends hashed together.
     fn wots_public_key(&self, address: &WotsHash, sk_seed: &Node) -> Node {
-        let ends: [Node; WOTS_CHAINS] = core::array::from_fn(|chain| {
-            let secret = self.wots_secret(address, chain as u32, sk_seed);
-            self.chain(address, chain as u32, secret, 0..WOTS_STEPS)
-        });
+        let mut ends = [0; WOTS_CHAINS * N];
+        for (chain, end) in (0..).zip(ends.chunks_exact_mut(N)) {
+            let secret = self.wots_secret(address, chain, sk_seed);
+            end.copy_from_slice(&self.chain(address, chain, secret, 0..WOTS_STEPS));
+        }
         self.t(&address.pk_adrs(), &ends)
     }
 }
@@ -317,9 +316,11 @@ fn hash_row(row: u8, backend: Backend, out: &mut [u8; 64]) -> usize {
             } else {
                 (WOTS_CHAINS, T53_CALLS)
             };
-            let mut input = [Array([0x3c; N]); WOTS_CHAINS];
+            let mut input = [[0x3c; N]; WOTS_CHAINS];
             for index in 0..calls {
-                input[0] = hash.t(&tree_node(&start, 1, index), &input[..nodes]);
+                input[0] = hash
+                    .t(&tree_node(&start, 1, index), input[..nodes].as_flattened())
+                    .0;
             }
             words(out, &input[0])
         }
@@ -686,7 +687,10 @@ impl Signer {
         self.counts.t(2, 1);
         let (height, index) = (height as u32, index as u32);
         match &self.portable {
-            Some(hash) => hash.t(&tree_node(address, height, index), &[*left, *right]),
+            Some(hash) => {
+                let pair = [left.0, right.0];
+                hash.t(&tree_node(address, height, index), pair.as_flattened())
+            }
             None => self.key.parent(address, height, index, left, right),
         }
     }
@@ -737,7 +741,7 @@ impl Signer {
                     |height, index, left, right| {
                         parents.tree_height.set(height);
                         parents.tree_index.set((first >> height) + index);
-                        hash.t(&parents, &[*left, *right])
+                        hash.t(&parents, [left.0, right.0].as_flattened())
                     },
                     |node| *node,
                 );
@@ -783,7 +787,7 @@ impl Signer {
             self.counts.t(FORS_TREES, 1);
             let address = address.fors_roots();
             self.signed = match &self.portable {
-                Some(hash) => hash.t(&address, &b.roots),
+                Some(hash) => hash.t(&address, b.roots.map(|root| root.0).as_flattened()),
                 None => self.key.hash.t(&address, &b.roots),
             };
         }
