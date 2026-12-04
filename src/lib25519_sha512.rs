@@ -2,8 +2,9 @@
 //! `asm/README.md` records the file's source, its CC0-1.0 license and how it was prepared.
 //!
 //! It is about 3.8 KB of Thumb-2 code, small enough to stay in a microcontroller's flash cache.
-//! On a Keystone 3 it runs a block in 46 µs against 71 µs for the compact Rust loop. It needs
-//! Thumb-2, so it builds for Cortex-M3, M4 and M7 but not for a Cortex-M0.
+//! On a Keystone 3 it runs a block in 46 µs against 71 µs for the compact Rust loop. It is for
+//! Cortex-M4 and M7 only. A Cortex-M0 can't assemble its Thumb-2 code, and on a Cortex-M3 its
+//! long multiplies take data-dependent time.
 #![allow(unsafe_code)]
 
 core::arch::global_asm!(
