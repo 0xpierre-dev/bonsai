@@ -545,6 +545,10 @@ impl Signer {
     #[inline(never)]
     fn step(&mut self, b: &mut Buffers) -> Option<[u8; 3]> {
         let phase = self.phase;
+        // A refused STEP leaves the last phase's output to read.
+        if phase == Phase::Done {
+            return None;
+        }
         self.out_len = 0;
         self.sent = 0;
         match phase {
@@ -642,7 +646,7 @@ impl Signer {
                 }
                 self.index = tree;
             }
-            Phase::Done => return None,
+            Phase::Done => unreachable!(),
         }
         self.phase = phase.next();
         let [code, arg] = phase.code();
