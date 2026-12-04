@@ -165,9 +165,10 @@ pub fn time_t(
     (clock() - start, input[0])
 }
 
-/// Times `calls` bare SHA-512 compressions through the signer's core: Bonsai's compact loop on
-/// 32-bit ARM and `sha2` elsewhere. Returns the time taken and the first output bytes, which
-/// the caller should use so the calls cannot be skipped.
+/// Times `calls` bare SHA-512 compressions through the signer's core: Bonsai's compact loop or,
+/// with `sha512-m4-asm`, lib25519's assembly on 32-bit ARM, and `sha2` elsewhere. Returns the
+/// time taken and the first output bytes, which the caller should use so the calls cannot be
+/// skipped.
 #[cfg(all(feature = "trace", feature = "sign"))]
 pub fn time_sha512_core(
     calls: u32,
