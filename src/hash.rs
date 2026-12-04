@@ -93,10 +93,11 @@ impl<B: Backend> Hashes<B> {
         padded[..N].copy_from_slice(pk_seed);
         short.update(&padded[..64]);
         long.update(&padded);
-        let mut short_mid = compress::SHA256_IV;
-        compress::sha256(&mut short_mid, padded[..64].try_into().expect("one block"));
-        let mut long_mid = compress::SHA512_IV;
-        compress::sha512(&mut long_mid, &padded);
+        let (mut short_mid, mut long_mid) = (compress::SHA256_IV, compress::SHA512_IV);
+        if B::DIRECT {
+            compress::sha256(&mut short_mid, padded[..64].try_into().expect("one block"));
+            compress::sha512(&mut long_mid, &padded);
+        }
         Self {
             pk_seed: *pk_seed,
             short,
