@@ -15,6 +15,10 @@ std = ["sign"]
 sign = ["dep:zeroize"]
 # Phase timing and hash-call counts for profiling on devices. See `src/trace.rs`.
 trace = []
+# On 32-bit little-endian ARM with Thumb-2 (Cortex-M3, M4, M7), run the signer's SHA-512
+# compressions through lib25519's Cortex-M4 assembly in `asm/` (CC0-1.0). On a Keystone 3 it is
+# about a third faster per block than the compact Rust loop. Other targets ignore the feature.
+sha512-m4-asm = []
 
 [dependencies]
 ring = { optional = true, version = "0.17.14", default-features = false }

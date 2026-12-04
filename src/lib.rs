@@ -4,7 +4,23 @@
 //! [`verify`] needs no allocation and no standard library. [`SigningKey`] is the reference
 //! signer, behind the default `sign` feature.
 #![no_std]
-#![forbid(unsafe_code)]
+// Only the lib25519 assembly wrapper needs `unsafe`. Every other build keeps it forbidden.
+#![cfg_attr(
+    not(all(
+        feature = "sha512-m4-asm",
+        target_arch = "arm",
+        target_endian = "little"
+    )),
+    forbid(unsafe_code)
+)]
+#![cfg_attr(
+    all(
+        feature = "sha512-m4-asm",
+        target_arch = "arm",
+        target_endian = "little"
+    ),
+    deny(unsafe_code)
+)]
 
 #[cfg(feature = "sign")]
 extern crate alloc;
@@ -14,6 +30,12 @@ extern crate std;
 mod backend;
 mod fors;
 mod hash;
+#[cfg(all(
+    feature = "sha512-m4-asm",
+    target_arch = "arm",
+    target_endian = "little"
+))]
+mod lib25519_sha512;
 pub mod params;
 #[cfg(any(target_arch = "arm", test))]
 mod sha512;

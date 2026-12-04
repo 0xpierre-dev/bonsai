@@ -6,6 +6,15 @@
 //! (MIT OR Apache-2.0), taking one block at a time.
 
 /// Compresses one block into `state`, with the same result as `sha2::compress512`.
+#[cfg_attr(
+    all(
+        feature = "sha512-m4-asm",
+        target_arch = "arm",
+        target_endian = "little",
+        not(test)
+    ),
+    allow(dead_code)
+)]
 pub(crate) fn compress(state: &mut [u64; 8], block: &[u8; 128]) {
     let mut w = [0u64; 80];
     for (word, chunk) in w.iter_mut().zip(block.chunks_exact(8)) {
@@ -48,8 +57,8 @@ pub(crate) fn compress(state: &mut [u64; 8], block: &[u8; 128]) {
     }
 }
 
-/// SHA-512 round constants.
-static K: [u64; 80] = [
+/// SHA-512 round constants, shared with the lib25519 assembly wrapper.
+pub(crate) static K: [u64; 80] = [
     0x428a2f98d728ae22,
     0x7137449123ef65cd,
     0xb5c0fbcfec4d3b2f,

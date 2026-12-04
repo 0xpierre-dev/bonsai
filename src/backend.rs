@@ -108,10 +108,23 @@ pub(crate) mod compress {
     }
 
     /// Compresses one 128-byte block into a SHA-512 state. On 32-bit ARM it uses Bonsai's
-    /// compact loop, which stays small enough for a microcontroller's flash cache. Other
-    /// targets use `sha2`.
+    /// compact loop, which stays small enough for a microcontroller's flash cache, or
+    /// lib25519's Cortex-M4 assembly with `sha512-m4-asm`. Other targets use `sha2`.
     pub(crate) fn sha512(state: &mut [u64; 8], block: &[u8; 128]) {
-        #[cfg(target_arch = "arm")]
+        #[cfg(all(
+            feature = "sha512-m4-asm",
+            target_arch = "arm",
+            target_endian = "little"
+        ))]
+        crate::lib25519_sha512::compress512(state, block);
+        #[cfg(all(
+            target_arch = "arm",
+            not(all(
+                feature = "sha512-m4-asm",
+                target_arch = "arm",
+                target_endian = "little"
+            ))
+        ))]
         crate::sha512::compress(state, block);
         #[cfg(not(target_arch = "arm"))]
         sha2::compress512(
