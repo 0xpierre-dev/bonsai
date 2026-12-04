@@ -16,8 +16,8 @@ GRIND_BITS = 0
 LIVE_HEIGHTS = (9, 7, 7)  # Top first, like HEIGHTS.
 WOTS_DIGIT_BITS = 3
 WOTS_LEADING_ZERO_BITS = 1
-PRUNED_NODE_LABEL = b"ZPQ-SHA2-160/pruned-node/v3"
-KEY_LABEL = b"ZPQ-SHA2-160/key/v4"
+PRUNED_NODE_LABEL = b"ZPQ-SHA2-160/pruned-node/v1"
+KEY_LABEL = b"ZPQ-SHA2-160/key/v1"
 PRUNED_POSITION_BITS = 0xFE008080  # Position bits that select an omitted subtree of a regular key.
 
 
@@ -163,7 +163,7 @@ class Vectors(unittest.TestCase):
     def test_empty_message_digest_layout(self):
         pk = bytes(range(40))
         randomizer = bytes(range(20))
-        first = b"ZPQ-SHA2-160/FORS/v4" + randomizer + pk
+        first = b"ZPQ-SHA2-160/FORS/v1" + randomizer + pk
         second = b"ZPQ-SHA2-160/DGST/v1" + randomizer + pk[:20] + hashlib.sha512(first).digest() + bytes(4)
         self.assertEqual((len(first), len(second)), (80, 128))
         self.assertEqual(message_hash(randomizer, pk, b""), hashlib.sha512(second).digest())

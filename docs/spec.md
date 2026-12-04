@@ -19,11 +19,11 @@ The digest selects a 32-bit FORS key position. A custody signer can use any posi
 | Grinding bits | 0 |
 | One-time signature | 53 base-8 digits, seven steps per chain, leading digest bit zero and digit sum 232 |
 | Counter per layer | 4 bytes, big-endian |
-| Message label | ASCII `ZPQ-SHA2-160/FORS/v4` |
+| Message label | ASCII `ZPQ-SHA2-160/FORS/v1` |
 | Digest label | ASCII `ZPQ-SHA2-160/DGST/v1` |
 | Digit label | ASCII `ZPQ-SHA2-160/WOTS/v1` |
-| Derived sibling label | ASCII `ZPQ-SHA2-160/pruned-node/v3` |
-| Key label | ASCII `ZPQ-SHA2-160/key/v4` |
+| Derived sibling label | ASCII `ZPQ-SHA2-160/pruned-node/v1` |
+| Key label | ASCII `ZPQ-SHA2-160/key/v1` |
 | Public key | 40 bytes |
 | Signature | 20 + 18 × 220 + 3 × 1,064 + 32 × 20 = 7,812 bytes |
 
@@ -84,7 +84,7 @@ Key generation takes three 20-byte inputs and a mode. Encode regular as byte 0 a
 
 For role byte 0 and role byte 1, compute
 
-first20(HMAC-SHA-512(key = first input || second input, message = ASCII `ZPQ-SHA2-160/key/v4` || mode byte || role byte || SHA-512(P)))
+first20(HMAC-SHA-512(key = first input || second input, message = ASCII `ZPQ-SHA2-160/key/v1` || mode byte || role byte || SHA-512(P)))
 
 where P is the parameter block below. The key is 40 bytes. The message is 85 bytes: the 19-byte key label, the two bytes, then the 64-byte hash. Role 0 gives SK.seed and role 1 gives SK.prf. The mode must be retained for recovery.
 
@@ -108,18 +108,18 @@ P is 167 bytes. Every integer is be32, and every label is be32 of its length fol
 | 52 | 4 | Required digit sum | 232 |
 | 56 | 4 | Leading digit-hash bits required to be zero | 1 |
 | 60 | 4 | Counter bytes | 4 |
-| 64 | 24 | Message label, length 20 | `ZPQ-SHA2-160/FORS/v4` |
+| 64 | 24 | Message label, length 20 | `ZPQ-SHA2-160/FORS/v1` |
 | 88 | 24 | Digest label, length 20 | `ZPQ-SHA2-160/DGST/v1` |
 | 112 | 24 | Digit label, length 20 | `ZPQ-SHA2-160/WOTS/v1` |
-| 136 | 31 | Derived sibling label, length 27 | `ZPQ-SHA2-160/pruned-node/v3` |
+| 136 | 31 | Derived sibling label, length 27 | `ZPQ-SHA2-160/pruned-node/v1` |
 
-SHA-512(P) is `3051b200db3eff5d1829d183a981b7f6508f8c86959d553b00624b337f8f4498e7b4dcb187101ad3ee00c6288f80a52738420a54fb1181a4acf76a9cedaf1f10`.
+SHA-512(P) is `37098baae7b6f8107f3a801069d7f031bb9a922adc615360d71fe2eda8d2835341992a48f998278f3dd3a5d804cc5c40aafa7497bf506830d8718fa76b875b2b`.
 
 P lists everything that decides which node a one-time key signs and which digits it reveals. Any change to a parameter or label in P therefore gives unrelated secrets from the same inputs. Several of these values, such as the digit sum and the live heights, change no signature byte, so without this binding a retuned parameter set could make the same one-time keys sign different nodes or digit sets. A parameter set can be retuned only by also changing the keys. A change to the construction that P does not describe, such as the hash functions, the address layout or how digits are read, MUST change the key label.
 
 1. A one-time signature secret is F(A, SK.seed) with A of type 5 for that layer, tree, leaf and chain.
 2. A one-time public key is computed from its 53 secrets. Advance each secret through seven chain steps, where step s (0 to 6) applies F with type 0 and words (leaf, chain, s). Hash the 53 chain ends in order with T at type 1. The result is a leaf of the hypertree.
-3. The top tree is at layer 2, tree 0. For custody, build all 65,536 leaves and fold them to the root in index order. For regular, build only the first 512 leaves and fold them to the height-9 left subtree root. At each height h from 9 through 15, derive the right sibling as the first 20 bytes of HMAC-SHA-512 keyed by SK.prf over (S || ASCII `ZPQ-SHA2-160/pruned-node/v3` || A), where A is type 2 at the current layer and tree (here layer 2, tree 0) with words (0, h, 1). Combine the accumulated left node and this sibling using T at (0, h+1, 0). The height-16 result is PK.root.
+3. The top tree is at layer 2, tree 0. For custody, build all 65,536 leaves and fold them to the root in index order. For regular, build only the first 512 leaves and fold them to the height-9 left subtree root. At each height h from 9 through 15, derive the right sibling as the first 20 bytes of HMAC-SHA-512 keyed by SK.prf over (S || ASCII `ZPQ-SHA2-160/pruned-node/v1` || A), where A is type 2 at the current layer and tree (here layer 2, tree 0) with words (0, h, 1). Combine the accumulated left node and this sibling using T at (0, h+1, 0). The height-16 result is PK.root.
 4. The public key is S || PK.root.
 
 Both secret inputs enter both SK.seed and SK.prf. Every one-time secret comes from SK.seed, but in regular mode the derived right siblings come from SK.prf and enter the tree roots that the one-time keys of layers 1 and 2 sign. If each secret came from one input alone, reusing a first input with another second input would make those one-time keys sign two different roots. Here a change to either input gives unrelated SK.seed and SK.prf, so it makes a different key instead.

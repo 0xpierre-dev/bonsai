@@ -62,19 +62,19 @@ pub const SIGNATURE_BYTES: usize =
 
 /// Label of the message hash. It opens the first stage of the message digest and follows the
 /// public seed in the randomizer derivation.
-pub(crate) const MESSAGE_LABEL: &[u8] = b"ZPQ-SHA2-160/FORS/v4";
+pub(crate) const MESSAGE_LABEL: &[u8] = b"ZPQ-SHA2-160/FORS/v1";
 /// Label of the second stage of the message digest. A label of its own keeps the two stages
 /// apart whatever the message length.
 pub(crate) const DIGEST_LABEL: &[u8] = b"ZPQ-SHA2-160/DGST/v1";
 /// Label hashed when deriving one-time-signature digits.
 pub(crate) const WOTS_LABEL: &[u8] = b"ZPQ-SHA2-160/WOTS/v1";
 /// Label of the derived right siblings that stand in for a regular key's omitted subtrees.
-pub(crate) const PRUNED_NODE_LABEL: &[u8] = b"ZPQ-SHA2-160/pruned-node/v3";
+pub(crate) const PRUNED_NODE_LABEL: &[u8] = b"ZPQ-SHA2-160/pruned-node/v1";
 /// Label of the secret seed derivation. Its version must change with any change to the
 /// construction that [`PARAMETER_BLOCK`] does not describe, such as the hash functions, the
 /// address layout or how digits are read.
 #[cfg_attr(not(feature = "sign"), allow(dead_code))]
-pub(crate) const KEY_LABEL: &[u8] = b"ZPQ-SHA2-160/key/v4";
+pub(crate) const KEY_LABEL: &[u8] = b"ZPQ-SHA2-160/key/v1";
 
 /// The labels in [`PARAMETER_BLOCK`], in order.
 const PARAMETER_LABELS: [&[u8]; 4] = [MESSAGE_LABEL, DIGEST_LABEL, WOTS_LABEL, PRUNED_NODE_LABEL];
@@ -157,10 +157,10 @@ const PUBLISHED_PARAMETER_BLOCK: &[u8; PARAMETER_BLOCK_BYTES] = b"\
     \x00\x00\x00\xe8\
     \x00\x00\x00\x01\
     \x00\x00\x00\x04\
-    \x00\x00\x00\x14ZPQ-SHA2-160/FORS/v4\
+    \x00\x00\x00\x14ZPQ-SHA2-160/FORS/v1\
     \x00\x00\x00\x14ZPQ-SHA2-160/DGST/v1\
     \x00\x00\x00\x14ZPQ-SHA2-160/WOTS/v1\
-    \x00\x00\x00\x1bZPQ-SHA2-160/pruned-node/v3";
+    \x00\x00\x00\x1bZPQ-SHA2-160/pruned-node/v1";
 
 struct BlockWriter {
     bytes: [u8; PARAMETER_BLOCK_BYTES],

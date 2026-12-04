@@ -38,13 +38,13 @@ const WOTS_BYTES: usize = WOTS_COUNTER_BYTES + WOTS_CHAINS * N;
 /// Bytes of every message the fixture signs.
 const MESSAGE_BYTES: usize = 36;
 pub const MAX_PIECE_BYTES: usize = WOTS_BYTES;
-const MESSAGE_LABEL: &[u8] = b"ZPQ-SHA2-160/FORS/v4";
+const MESSAGE_LABEL: &[u8] = b"ZPQ-SHA2-160/FORS/v1";
 const DIGEST_LABEL: &[u8] = b"ZPQ-SHA2-160/DGST/v1";
 const WOTS_LABEL: &[u8] = b"ZPQ-SHA2-160/WOTS/v1";
-const PRUNED_NODE_LABEL: &[u8] = b"ZPQ-SHA2-160/pruned-node/v3";
+const PRUNED_NODE_LABEL: &[u8] = b"ZPQ-SHA2-160/pruned-node/v1";
 /// Label of the secret seed derivation. Its version changes with any change to the
 /// construction that [`PARAMETER_BLOCK`] does not describe.
-const KEY_LABEL: &[u8] = b"ZPQ-SHA2-160/key/v4";
+const KEY_LABEL: &[u8] = b"ZPQ-SHA2-160/key/v1";
 
 /// Position bits a randomizer must leave zero: in each layer, the bits that would select a
 /// leaf outside the live subtree.
@@ -143,10 +143,10 @@ const PUBLISHED_PARAMETER_BLOCK: &[u8; PARAMETER_BLOCK_BYTES] = b"\
     \x00\x00\x00\xe8\
     \x00\x00\x00\x01\
     \x00\x00\x00\x04\
-    \x00\x00\x00\x14ZPQ-SHA2-160/FORS/v4\
+    \x00\x00\x00\x14ZPQ-SHA2-160/FORS/v1\
     \x00\x00\x00\x14ZPQ-SHA2-160/DGST/v1\
     \x00\x00\x00\x14ZPQ-SHA2-160/WOTS/v1\
-    \x00\x00\x00\x1bZPQ-SHA2-160/pruned-node/v3";
+    \x00\x00\x00\x1bZPQ-SHA2-160/pruned-node/v1";
 
 struct BlockWriter {
     bytes: [u8; PARAMETER_BLOCK_BYTES],

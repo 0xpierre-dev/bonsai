@@ -4,7 +4,7 @@ import struct
 
 NODE_BYTES = 20
 HEIGHTS = (16, 8, 8)  # Top first.
-MESSAGE_LABEL = b"ZPQ-SHA2-160/FORS/v4"
+MESSAGE_LABEL = b"ZPQ-SHA2-160/FORS/v1"
 DIGEST_LABEL = b"ZPQ-SHA2-160/DGST/v1"
 WOTS_LABEL = b"ZPQ-SHA2-160/WOTS/v1"
 WOTS_CHAINS = 53        # Base-8 digits of a 160-bit hash, after the required leading zero bit.

@@ -373,7 +373,7 @@ fn smallest_counters(
 /// the public seed, the message label, the message, then the counter.
 fn randomizer_for(sk_prf: &[u8; N], public_key: &[u8], message: &[u8], counter: u32) -> [u8; N] {
     let mut transcript = public_key[..N].to_vec();
-    transcript.extend(b"ZPQ-SHA2-160/FORS/v4");
+    transcript.extend(b"ZPQ-SHA2-160/FORS/v1");
     transcript.extend(message);
     transcript.extend(counter.to_be_bytes());
     assert_eq!(transcript.len(), 44 + message.len());
@@ -741,8 +741,8 @@ fn digits_skip_exactly_the_leading_bit() {
 fn key_derivation_binds_the_published_parameter_block() {
     assert_eq!(
         hex(&Sha512::digest(PARAMETER_BLOCK)),
-        "3051b200db3eff5d1829d183a981b7f6508f8c86959d553b00624b337f8f4498\
-         e7b4dcb187101ad3ee00c6288f80a52738420a54fb1181a4acf76a9cedaf1f10"
+        "37098baae7b6f8107f3a801069d7f031bb9a922adc615360d71fe2eda8d28353\
+         41992a48f998278f3dd3a5d804cc5c40aafa7497bf506830d8718fa76b875b2b"
     );
     let (first, second) = ([9; N], [10; N]);
     let mut secrets = Vec::new();
@@ -751,7 +751,7 @@ fn key_derivation_binds_the_published_parameter_block() {
         for (role, secret) in [(0, derived.0), (1, derived.1)] {
             // The HMAC key and message exactly as the specification lays them out.
             let key = [first, second].concat();
-            let mut message = b"ZPQ-SHA2-160/key/v4".to_vec();
+            let mut message = b"ZPQ-SHA2-160/key/v1".to_vec();
             message.extend([mode as u8, role]);
             message.extend(Sha512::digest(PARAMETER_BLOCK));
             assert_eq!((key.len(), message.len()), (40, 85));
@@ -845,7 +845,7 @@ fn message_hashes_follow_the_specified_layout() {
     let randomizer = [0xa5; N];
     for message in [&b""[..], b"short", &[0x77; 48], &[0x77; 300]] {
         let inner_input = [
-            b"ZPQ-SHA2-160/FORS/v4",
+            b"ZPQ-SHA2-160/FORS/v1",
             &randomizer[..],
             &public_key[..],
             message,
