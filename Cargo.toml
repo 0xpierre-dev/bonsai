@@ -8,13 +8,15 @@ publish = false
 description = "Bonsai (ZPQ-SHA2-160), an experimental hash-based signature scheme for Zcash transparent outputs"
 
 [features]
-default = ["std"]
+default = ["std", "ring-verifier"]
+ring-verifier = ["dep:ring"]
 std = ["sign"]
 # Key generation and signing. Verification alone needs no allocator.
 sign = ["dep:hmac", "dep:zeroize"]
 
 [dependencies]
 hmac = { version = "0.12.1", optional = true }
+ring = { optional = true, version = "0.17.14", default-features = false }
 sha2 = { version = "0.10.9", default-features = false }
 zeroize = { version = "1.8", default-features = false, optional = true }
 

@@ -1,9 +1,9 @@
 //! Hash functions, hash addresses and the Merkle path fold shared by signing and verification.
+use crate::backend::{Backend, State};
 use crate::params::{
     DIGEST_LABEL, FORS_HEIGHT, FORS_TREES, GRIND_BITS, HEIGHTS, MESSAGE_LABEL, N, PUBLIC_KEY_BYTES,
     TOTAL_HEIGHT,
 };
-use sha2::{Digest, Sha256, Sha512};
 
 pub(crate) type Node = [u8; N];
 pub(crate) type Address = [u8; 22];
@@ -67,48 +67,35 @@ impl Position {
 }
 
 /// The two tree hashes, each started from the public seed padded to one hash block.
-#[derive(Clone)]
-pub(crate) struct Hashes {
+pub(crate) struct Hashes<B: Backend> {
     pub pk_seed: Node,
-    short: Sha256,
-    long: Sha512,
+    short: B::Short,
+    long: B::Long,
 }
 
-impl Hashes {
+impl<B: Backend> Hashes<B> {
     pub(crate) fn new(pk_seed: &Node) -> Self {
+        let mut short = B::Short::new();
+        let mut long = B::Long::new();
+        let mut padded = [0; 128];
+        padded[..N].copy_from_slice(pk_seed);
+        short.update(&padded[..64]);
+        long.update(&padded);
         Self {
             pk_seed: *pk_seed,
-            short: Sha256::new()
-                .chain_update(pk_seed)
-                .chain_update([0; 64 - N]),
-            long: Sha512::new()
-                .chain_update(pk_seed)
-                .chain_update([0; 128 - N]),
+            short,
+            long,
         }
     }
 
     /// F: one node to one node, with SHA-256. Used for chain steps, FORS leaves and secrets.
     pub(crate) fn f(&self, address: Address, value: &Node) -> Node {
-        truncate(
-            &self
-                .short
-                .clone()
-                .chain_update(address)
-                .chain_update(value)
-                .finalize(),
-        )
+        truncate(&self.short.clone().hash(&[&address, value]))
     }
 
     /// T: several nodes to one node, with SHA-512.
     pub(crate) fn t(&self, address: Address, nodes: &[Node]) -> Node {
-        truncate(
-            &self
-                .long
-                .clone()
-                .chain_update(address)
-                .chain_update(nodes.as_flattened())
-                .finalize(),
-        )
+        truncate(&self.long.clone().hash(&[&address, nodes.as_flattened()]))
     }
 }
 
@@ -136,45 +123,38 @@ pub(crate) struct MessageDigest {
 
 /// The first stage of the message digest: SHA-512 over the message label, the randomizer, the
 /// public key and the message.
-pub(crate) fn inner_hash(
+pub(crate) fn inner_hash<B: Backend>(
     randomizer: &Node,
     public_key: &[u8; PUBLIC_KEY_BYTES],
     message: &[u8],
 ) -> [u8; 64] {
-    Sha512::new()
-        .chain_update(MESSAGE_LABEL)
-        .chain_update(randomizer)
-        .chain_update(public_key)
-        .chain_update(message)
-        .finalize()
-        .into()
+    B::Long::new().hash(&[MESSAGE_LABEL, randomizer, public_key, message])
 }
 
 /// The message digest D: SHA-512 over the digest label, the randomizer, the public seed, the
 /// first stage and four zero bytes. Its input is always 128 bytes, and its label differs from the
 /// first stage's, so the two stages never share an input.
-pub(crate) fn message_hash(
+pub(crate) fn message_hash<B: Backend>(
     randomizer: &Node,
     public_key: &[u8; PUBLIC_KEY_BYTES],
     message: &[u8],
 ) -> [u8; 64] {
-    Sha512::new()
-        .chain_update(DIGEST_LABEL)
-        .chain_update(randomizer)
-        .chain_update(&public_key[..N])
-        .chain_update(inner_hash(randomizer, public_key, message))
-        .chain_update([0; 4])
-        .finalize()
-        .into()
+    B::Long::new().hash(&[
+        DIGEST_LABEL,
+        randomizer,
+        &public_key[..N],
+        &inner_hash::<B>(randomizer, public_key, message),
+        &[0; 4],
+    ])
 }
 
 /// Reads the FORS leaves and the hypertree position from the message digest.
-pub(crate) fn message_digest(
+pub(crate) fn message_digest<B: Backend>(
     randomizer: &Node,
     public_key: &[u8; PUBLIC_KEY_BYTES],
     message: &[u8],
 ) -> MessageDigest {
-    let digest = message_hash(randomizer, public_key, message);
+    let digest = message_hash::<B>(randomizer, public_key, message);
     let fors_bits = FORS_TREES * FORS_HEIGHT;
     MessageDigest {
         fors_leaves: core::array::from_fn(|tree| bits(&digest, tree * FORS_HEIGHT, FORS_HEIGHT)),
@@ -186,7 +166,7 @@ pub(crate) fn message_digest(
 /// Recomputes a Merkle root from a node, its index and its sibling path, lowest sibling first.
 /// `address_at(height, index)` addresses the parent at that height.
 pub(crate) fn fold_path(
-    hashes: &Hashes,
+    hashes: &Hashes<impl Backend>,
     mut node: Node,
     mut index: u32,
     path: &[u8],

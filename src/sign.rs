@@ -3,6 +3,7 @@
 //! Signing is deterministic: the same key and message always give the same signature. The
 //! signer retains its prepared top tree and rebuilds the selected lower trees. It wipes its seeds on
 //! drop but is not hardened against side channels or fault injection.
+use crate::backend::Signer;
 use crate::hash::{message_digest, Address, Hashes, Kind, MessageDigest, Node, Position};
 use crate::params::{
     FORS_HEIGHT, FORS_TREES, HEIGHTS, KEY_LABEL, LIVE_HEIGHTS, MESSAGE_LABEL, N, PARAMETER_BLOCK,
@@ -57,7 +58,7 @@ pub struct SigningKey {
     sk_seed: Node,
     sk_prf: Node,
     public_key: [u8; PUBLIC_KEY_BYTES],
-    hashes: Hashes,
+    hashes: Hashes<Signer>,
     top: Levels,
 }
 
@@ -90,7 +91,7 @@ impl SigningKey {
             sk_seed,
             sk_prf,
             public_key: [0; PUBLIC_KEY_BYTES],
-            hashes: Hashes::new(&pk_seed),
+            hashes: Hashes::<Signer>::new(&pk_seed),
             top: Vec::new(),
         };
         let top = Position::new(TOP_LAYER, 0);
@@ -179,7 +180,7 @@ impl SigningKey {
             let tag = mac.clone().chain_update(counter.to_be_bytes()).finalize();
             let mut randomizer = [0; N];
             randomizer.copy_from_slice(&tag.into_bytes()[..N]);
-            let digest = message_digest(&randomizer, &self.public_key, message);
+            let digest = message_digest::<Signer>(&randomizer, &self.public_key, message);
             if digest.grind == 0
                 && (self.mode == KeyMode::Custody || digest.index & PRUNED_POSITION_BITS == 0)
             {
@@ -308,7 +309,7 @@ impl Drop for SigningKey {
 }
 
 fn merkle_levels(
-    hashes: &Hashes,
+    hashes: &Hashes<Signer>,
     leaves: Vec<Node>,
     address_at: impl Fn(u32, u32) -> Address,
 ) -> Levels {

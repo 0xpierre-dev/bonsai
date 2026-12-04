@@ -1,4 +1,5 @@
 //! Signature verification.
+use crate::backend::Verifier;
 use crate::hash::{fold_path, message_digest, Hashes, Node, Position, Reader};
 use crate::params::{HEIGHTS, N, PUBLIC_KEY_BYTES, SIGNATURE_BYTES};
 use crate::{fors, wots};
@@ -23,10 +24,10 @@ fn verify_sized(
     signature: &[u8; SIGNATURE_BYTES],
 ) -> bool {
     let (pk_seed, root) = public_key.split_at(N);
-    let hashes = Hashes::new(pk_seed.try_into().expect("public key holds two nodes"));
+    let hashes = Hashes::<Verifier>::new(pk_seed.try_into().expect("public key holds two nodes"));
     let mut signature = Reader(signature);
 
-    let digest = message_digest(&signature.node(), public_key, message);
+    let digest = message_digest::<Verifier>(&signature.node(), public_key, message);
     if digest.grind != 0 {
         return false;
     }

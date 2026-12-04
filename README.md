@@ -29,6 +29,8 @@ let signature = key.sign(b"message");
 assert!(zpq_sha2_160::verify(&key.public_key(), b"message", &signature));
 ```
 
+The default Rust verifier uses `ring` for SHA-256 and SHA-512. Building it requires a C toolchain for the target. For verification alone, enable `ring-verifier` with default features disabled. Disabling all features selects the portable RustCrypto verifier. The reference signer uses RustCrypto in every configuration.
+
 ## Parameters
 
 | | |
