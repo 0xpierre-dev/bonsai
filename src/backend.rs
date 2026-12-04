@@ -22,13 +22,15 @@ pub(crate) trait State<const SIZE: usize>: Clone {
 
 #[cfg(feature = "ring-verifier")]
 pub(crate) use accelerated::Verifier;
+#[cfg(all(test, feature = "sign"))]
+pub(crate) use portable::Sha512Core;
 #[cfg(not(feature = "ring-verifier"))]
 pub(crate) use portable::Signer as Verifier;
 #[cfg(feature = "sign")]
 pub(crate) use portable::Signer;
 
-/// HMAC over a backend's 64-byte hash. The signer uses it with its SHA-512 core, so signing
-/// never runs `sha2`'s own SHA-512 code.
+/// HMAC over a backend's 64-byte hash. The signer uses it with its own SHA-512, so on 32-bit
+/// ARM signing never runs `sha2`'s SHA-512 code.
 #[cfg(feature = "sign")]
 #[derive(Clone)]
 pub(crate) struct Hmac<L: State<64>> {
@@ -170,16 +172,24 @@ mod accelerated {
 
 #[cfg(any(feature = "sign", not(feature = "ring-verifier")))]
 mod portable {
-    use super::{compress, Backend, State};
+    #[cfg(any(target_arch = "arm", test))]
+    use super::compress;
+    use super::{Backend, State};
     pub(crate) struct Signer;
     impl Backend for Signer {
         type Short = RustCrypto<sha2::Sha256>;
+        /// On 32-bit ARM, [`compress::sha512`]'s core. Other targets keep `sha2`'s streaming,
+        /// which hands its SIMD code several blocks at once.
+        #[cfg(target_arch = "arm")]
         type Long = Sha512Core;
+        #[cfg(not(target_arch = "arm"))]
+        type Long = RustCrypto<sha2::Sha512>;
         const DIRECT: bool = true;
     }
 
-    /// SHA-512 over [`compress::sha512`], so the signer's multi-node T and message digest use
-    /// the same core as its direct paths.
+    /// SHA-512 over [`compress::sha512`], so on 32-bit ARM the signer's multi-node T, message
+    /// digest and HMAC use the same core as its direct paths.
+    #[cfg(any(target_arch = "arm", test))]
     #[derive(Clone)]
     pub(crate) struct Sha512Core {
         state: [u64; 8],
@@ -190,6 +200,7 @@ mod portable {
         blocks: u64,
     }
 
+    #[cfg(any(target_arch = "arm", test))]
     impl State<64> for Sha512Core {
         fn new() -> Self {
             Self {

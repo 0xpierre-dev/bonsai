@@ -900,12 +900,12 @@ fn direct_digit_search_matches_the_reference_digits() {
 
 #[test]
 fn long_hash_core_matches_sha512() {
-    use crate::backend::{Backend, State};
+    use crate::backend::{Sha512Core, State};
     let input: Vec<u8> = (0..600u32).map(|i| (i * 7 + 3) as u8).collect();
     for length in 0..=input.len() {
         // Feed the input in two uneven parts so every buffer boundary is crossed.
         let (first, second) = input[..length].split_at(length / 3);
-        let mut core = <Signer as Backend>::Long::new();
+        let mut core = Sha512Core::new();
         core.update(first);
         core.update(second);
         assert_eq!(
@@ -934,12 +934,12 @@ fn compact_sha512_matches_sha2() {
 
 #[test]
 fn signer_hmac_matches_the_hmac_crate() {
-    use crate::backend::{Backend, Hmac as SignerHmac};
+    use crate::backend::{Hmac as SignerHmac, Sha512Core};
     for key_len in [0usize, 20, 40, 127, 128, 129, 300] {
         let key: Vec<u8> = (0..key_len).map(|i| (i * 7 + 1) as u8).collect();
         for message_len in [0usize, 1, 111, 112, 128, 300] {
             let message: Vec<u8> = (0..message_len).map(|i| (i * 13 + 5) as u8).collect();
-            let mut ours = SignerHmac::<<Signer as Backend>::Long>::new(&key);
+            let mut ours = SignerHmac::<Sha512Core>::new(&key);
             ours.update(&message);
             let mut theirs = Hmac::<Sha512>::new_from_slice(&key).unwrap();
             theirs.update(&message);
