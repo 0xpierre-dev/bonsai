@@ -7,7 +7,7 @@ use crate::hash::{fold_path, inner_hash, message_digest, message_hash, Hashes, P
 use crate::params::{
     DIGEST_LABEL, FORS_PROOF_BYTES, FORS_TREES, HEIGHTS, KEY_LABEL, LIVE_HEIGHTS, MESSAGE_LABEL, N,
     PARAMETER_BLOCK, PRUNED_POSITION_BITS, PUBLIC_KEY_BYTES, SIGNATURE_BYTES, WOTS_BYTES,
-    WOTS_CHAINS, WOTS_COUNTER_BYTES, WOTS_DIGIT_SUM,
+    WOTS_CHAINS, WOTS_COUNTER_BYTES, WOTS_DIGIT_SUM, WOTS_MAX_DIGIT,
 };
 use crate::sign::derive_secrets;
 use crate::{fors, verify, wots, KeyMode, SigningKey};
@@ -663,6 +663,53 @@ fn signs_and_verifies_messages_of_many_lengths() {
         let mut longer = message.clone();
         longer.push(0);
         assert!(!verify(&public_key, &longer, &signature), "length {length}");
+    }
+}
+
+/// A traced key setup and signature give the same key and signature as the untraced calls,
+/// lap each phase once, and count at least the hashes a regular key's structure needs. The
+/// counters are shared with tests running alongside, so only lower bounds are exact.
+#[cfg(feature = "trace")]
+#[test]
+fn tracing_changes_nothing_and_counts_every_hash() {
+    // Each reading is one tick later, so every phase lapped once reads exactly one.
+    let mut ticks = 0;
+    let mut clock = || {
+        ticks += 1;
+        ticks
+    };
+    let seeds = counting_seeds();
+    crate::trace::reset();
+    let (traced, keygen) =
+        SigningKey::from_seeds_traced(KeyMode::Regular, seeds[0], seeds[1], seeds[2], &mut clock);
+    let one_time_key = WOTS_CHAINS as u32 * (1 + WOTS_MAX_DIGIT);
+    assert!(crate::trace::counts().f >= (1 << LIVE_HEIGHTS[2]) * one_time_key);
+    assert_eq!(traced.public_key(), key(seeds).public_key());
+    assert_eq!(
+        (
+            keygen.secrets_ns,
+            keygen.top.leaves_ns,
+            keygen.top.merkle_ns,
+            keygen.top.pruned_ns
+        ),
+        (1, 1, 1, 1)
+    );
+
+    let message = fixture_message(1);
+    crate::trace::reset();
+    let (signature, sign) = traced.sign_traced(&message, &mut clock);
+    let counts = crate::trace::counts();
+    assert!(signature == traced.sign(&message));
+    assert!(counts.message_digests >= sign.randomizer_tries);
+    assert!(counts.digits >= sign.wots_tries.iter().sum::<u32>());
+    // Both lower trees rebuild their live one-time keys.
+    assert!(counts.f >= 2 * (1 << LIVE_HEIGHTS[0]) * one_time_key);
+    assert!(sign.randomizer_tries >= 1 && sign.wots_tries.iter().all(|&tries| tries >= 1));
+    assert_eq!((sign.randomizer_ns, sign.fors_ns, sign.paths_ns), (1, 1, 3));
+    assert_eq!(sign.wots_search_ns, [1; 3]);
+    assert_eq!(sign.wots_chains_ns, [1; 3]);
+    for tree in sign.lower_trees {
+        assert_eq!((tree.leaves_ns, tree.merkle_ns, tree.pruned_ns), (1, 1, 1));
     }
 }
 

@@ -19,6 +19,10 @@ pub mod params;
 mod sign;
 #[cfg(all(test, feature = "sign"))]
 mod tests;
+#[cfg(feature = "trace")]
+pub mod trace;
+#[cfg(not(feature = "trace"))]
+mod trace;
 mod verify;
 mod wots;
 
