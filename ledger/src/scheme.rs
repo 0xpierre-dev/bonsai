@@ -288,7 +288,7 @@ impl<const M: usize> FirstStage<M> {
     /// The fixed schedule of the block holding only the stage's length.
     const LENGTH_ROUNDS: [u64; 80] = {
         assert!(Self::BYTES < 128 && Self::BYTES + 17 > 128);
-        lean::length_rounds(Self::BYTES as u16)
+        lean::padding_rounds(false, Self::BYTES as u16)
     };
 }
 
@@ -296,7 +296,7 @@ impl<const M: usize> FirstStage<M> {
 /// block: label, randomizer, public seed, first stage, four zeros.
 static SECOND_STAGE_PADDING: [u64; 80] = {
     assert!(DIGEST_LABEL.len() + 2 * N + 64 + 4 == 128);
-    lean::padding_rounds(128)
+    lean::padding_rounds(true, 128)
 };
 
 /// Tries randomizer counters from zero until the message digest puts the signature in the live
@@ -787,7 +787,8 @@ impl Stream {
         let mut leaves = FWords::new(&address.compressed().0);
         let mut parents = TWords::new(&address.compressed().0);
         // FORS indices stay below 2^16, so every secret block has the same first five words,
-        // and so does every leaf block.
+        // and so does every leaf block. Each prefix starts from the block of the first index.
+        // The seed in the leaf block is a placeholder that the loop overwrites before hashing.
         secrets.set(0, first, &sk_seed);
         leaves.set(0, first, &sk_seed);
         let secret_rounds = Prefix256::new(&hash.short, &secrets.0);

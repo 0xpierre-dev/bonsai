@@ -292,9 +292,10 @@ fn small_sigma1(x: u64) -> u64 {
     (u64::from(hi) << 32) | u64::from(lo)
 }
 
-/// Writes the SHA-512 message schedule of `block`, all 80 words, into `w`.
-#[inline(always)]
-fn schedule512(block: &[u64; 16], w: &mut [u64; 80]) {
+/// One SHA-512 compression of the 16 message words `block` into `state`, with `w` as scratch
+/// space for the schedule. Four rounds run per pass, after which the working variables are
+/// rotated back by four names.
+pub(super) fn compress512(state: &mut [u64; 8], block: &[u64; 16], w: &mut [u64; 80]) {
     w[..16].copy_from_slice(block);
     for i in 16..80 {
         w[i] = small_sigma1(w[i - 2])
@@ -302,13 +303,6 @@ fn schedule512(block: &[u64; 16], w: &mut [u64; 80]) {
             .wrapping_add(small_sigma0(w[i - 15]))
             .wrapping_add(w[i - 16]);
     }
-}
-
-/// One SHA-512 compression of the 16 message words `block` into `state`, with `w` as scratch
-/// space for the schedule. Four rounds run per pass, after which the working variables are
-/// rotated back by four names.
-pub(super) fn compress512(state: &mut [u64; 8], block: &[u64; 16], w: &mut [u64; 80]) {
-    schedule512(block, w);
     let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
     for (w, k) in w.chunks_exact(4).zip(K512.chunks_exact(4)) {
         round512!(a, b, c, d, e, f, g, h, w[0].wrapping_add(k[0]));
@@ -322,61 +316,33 @@ pub(super) fn compress512(state: &mut [u64; 8], block: &[u64; 16], w: &mut [u64;
     }
 }
 
-/// SHA-512's message schedule of a block known at compile time, with the round constants added,
-/// so [`finish512`] compresses it without expanding a schedule.
-pub(super) const fn fixed_rounds(block: &[u8; 128]) -> [u64; 80] {
-    let mut words = [0u64; 80];
-    let mut i = 0;
-    while i < 16 {
-        let mut word = 0u64;
-        let mut byte = 0;
-        while byte < 8 {
-            word = (word << 8) | block[8 * i + byte] as u64;
-            byte += 1;
-        }
-        words[i] = word;
-        i += 1;
+/// SHA-512's message schedule, with the round constants added, of a final block that holds only
+/// padding: the `0x80` byte if `pad_byte` (the input filled the blocks before it), zeros, then
+/// the bit length of a `bytes`-byte input. [`finish512`] compresses it without a schedule.
+pub(super) const fn padding_rounds(pad_byte: bool, bytes: u16) -> [u64; 80] {
+    let mut w = [0u64; 80];
+    if pad_byte {
+        w[0] = 1 << 63;
     }
+    w[15] = bytes as u64 * 8;
+    let mut i = 16;
     while i < 80 {
-        let x = words[i - 15];
-        let y = words[i - 2];
-        let s0 = x.rotate_right(1) ^ x.rotate_right(8) ^ (x >> 7);
-        let s1 = y.rotate_right(19) ^ y.rotate_right(61) ^ (y >> 6);
-        words[i] = words[i - 16]
-            .wrapping_add(s0)
-            .wrapping_add(words[i - 7])
-            .wrapping_add(s1);
+        let (x, y) = (w[i - 15], w[i - 2]);
+        w[i] = w[i - 16]
+            .wrapping_add(x.rotate_right(1) ^ x.rotate_right(8) ^ (x >> 7))
+            .wrapping_add(w[i - 7])
+            .wrapping_add(y.rotate_right(19) ^ y.rotate_right(61) ^ (y >> 6));
         i += 1;
     }
     i = 0;
     while i < 80 {
-        words[i] = words[i].wrapping_add(K512[i]);
+        w[i] = w[i].wrapping_add(K512[i]);
         i += 1;
     }
-    words
+    w
 }
 
-/// [`fixed_rounds`] of a final block holding only the length of an input of `bytes` bytes,
-/// whose `0x80` pad byte ended the block before.
-pub(super) const fn length_rounds(bytes: u16) -> [u64; 80] {
-    let mut block = [0; 128];
-    let bits = (bytes * 8).to_be_bytes();
-    block[126] = bits[0];
-    block[127] = bits[1];
-    fixed_rounds(&block)
-}
-
-/// [`fixed_rounds`] of the block that pads an input of `bytes` bytes, a whole number of blocks.
-pub(super) const fn padding_rounds(bytes: u16) -> [u64; 80] {
-    let mut block = [0; 128];
-    block[0] = 0x80;
-    let bits = (bytes * 8).to_be_bytes();
-    block[126] = bits[0];
-    block[127] = bits[1];
-    fixed_rounds(&block)
-}
-
-/// Compresses a block given as its [`fixed_rounds`] into `state`, one round per pass.
+/// Compresses a block given as its [`padding_rounds`] into `state`, one round per pass.
 pub(super) fn finish512(state: &mut [u64; 8], rounds: &[u64; 80]) {
     let mut v = *state;
     for word in rounds.iter().copied() {
