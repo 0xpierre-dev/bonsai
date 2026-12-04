@@ -30,6 +30,8 @@ A successful comparison exits with status zero. The emulator listens on localhos
 
 With the emulator running, `python3 host/check_emulator.py` exercises command ordering, cache hits, and recovery after a new key setup.
 
+The same app runs on a Ledger Flex. Build it with `LEDGER_SDK_TAG=v26.6.5 ./ledger/build.sh flex` and start its emulator with `./ledger/speculos.sh flex`. Flex OS 1.6.1 runs API level 26 apps and rejects the image's API level 27 SDK with status 0x511F, hence the SDK release v26.6.5.
+
 ## Protocol
 
 All commands use class 0xE0 and short APDUs.

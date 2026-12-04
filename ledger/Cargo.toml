@@ -20,6 +20,10 @@ curve = []
 flags = "0"
 path = []
 nanosplus = { icon = "icons/crab_14x14.gif" }
+flex = { icon = "icons/crab_40x40.gif" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("nanosplus", "flex"))'] }
 
 [profile.release]
 opt-level = "z"
