@@ -159,8 +159,8 @@ impl SigningKey {
     /// copies and restores of this key: 2^21 signatures in regular mode or 2^28 in custody mode.
     #[must_use]
     pub fn sign(&self, message: &[u8]) -> [u8; SIGNATURE_BYTES] {
-        self.sign_choosing(message, honest_counter, &mut Stopwatch::off())
-            .0
+        let mut trace = SignTrace::default();
+        self.sign_choosing(message, honest_counter, &mut Stopwatch::off(), &mut trace)
     }
 
     /// [`Self::sign`], also timing each phase of the signature with `clock`, which returns
@@ -172,7 +172,14 @@ impl SigningKey {
         message: &[u8],
         clock: &mut dyn FnMut() -> u64,
     ) -> ([u8; SIGNATURE_BYTES], SignTrace) {
-        self.sign_choosing(message, honest_counter, &mut Stopwatch::new(clock))
+        let mut trace = SignTrace::default();
+        let signature = self.sign_choosing(
+            message,
+            honest_counter,
+            &mut Stopwatch::new(clock),
+            &mut trace,
+        );
+        (signature, trace)
     }
 
     /// Every level of the prepared top tree, leaves first.
@@ -190,18 +197,20 @@ impl SigningKey {
         message: &[u8],
         sum_ok: impl Fn(usize, bool, u32) -> bool,
     ) -> [u8; SIGNATURE_BYTES] {
-        self.sign_choosing(message, sum_ok, &mut Stopwatch::off()).0
+        let mut trace = SignTrace::default();
+        self.sign_choosing(message, sum_ok, &mut Stopwatch::off(), &mut trace)
     }
 
     /// Signs, giving each layer the first counter from zero upward that `sum_ok` accepts,
-    /// and times each phase with `stopwatch`.
+    /// and times each phase with `stopwatch` into `trace`. Returning only the signature keeps
+    /// one copy of it on the stack, which small devices need.
     fn sign_choosing(
         &self,
         message: &[u8],
         sum_ok: impl Fn(usize, bool, u32) -> bool,
         stopwatch: &mut Stopwatch,
-    ) -> ([u8; SIGNATURE_BYTES], SignTrace) {
-        let mut trace = SignTrace::default();
+        trace: &mut SignTrace,
+    ) -> [u8; SIGNATURE_BYTES] {
         let (randomizer, digest, tries) = self.randomizer(message);
         trace.randomizer_ns = stopwatch.lap();
         trace.randomizer_tries = tries;
@@ -237,10 +246,7 @@ impl SigningKey {
             index = key.tree;
             trace.paths_ns += stopwatch.lap();
         }
-        (
-            out.try_into().expect("the fields add up to a signature"),
-            trace,
-        )
+        out.try_into().expect("the fields add up to a signature")
     }
 
     /// Tries counters from zero until the position belongs to the prepared top tree. The HMAC
