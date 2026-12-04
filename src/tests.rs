@@ -7,7 +7,7 @@ use crate::hash::{fold_path, inner_hash, message_digest, message_hash, Hashes, P
 use crate::params::{
     DIGEST_LABEL, FORS_PROOF_BYTES, FORS_TREES, HEIGHTS, KEY_LABEL, LIVE_HEIGHTS, MESSAGE_LABEL, N,
     PARAMETER_BLOCK, PRUNED_POSITION_BITS, PUBLIC_KEY_BYTES, SIGNATURE_BYTES, WOTS_BYTES,
-    WOTS_CHAINS, WOTS_COUNTER_BYTES, WOTS_DIGIT_SUM, WOTS_MAX_DIGIT,
+    WOTS_CHAINS, WOTS_COUNTER_BYTES, WOTS_DIGIT_SUM,
 };
 use crate::sign::derive_secrets;
 use crate::{fors, verify, wots, KeyMode, SigningKey};
@@ -682,7 +682,7 @@ fn tracing_changes_nothing_and_counts_every_hash() {
     crate::trace::reset();
     let (traced, keygen) =
         SigningKey::from_seeds_traced(KeyMode::Regular, seeds[0], seeds[1], seeds[2], &mut clock);
-    let one_time_key = WOTS_CHAINS as u32 * (1 + WOTS_MAX_DIGIT);
+    let one_time_key = WOTS_CHAINS as u32 * (1 + crate::params::WOTS_MAX_DIGIT);
     assert!(crate::trace::counts().f >= (1 << LIVE_HEIGHTS[2]) * one_time_key);
     assert_eq!(traced.public_key(), key(seeds).public_key());
     assert_eq!(
