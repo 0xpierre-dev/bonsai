@@ -15,5 +15,3 @@ That names the entry point and removes comments, blank lines and the `.arch` and
 |---|---|
 | upstream `inner32.S` | `f78254c44a75d651c9a997e2f6cdc560bd5fcf81a102c1a9f4ccf5af7d605e9a` |
 | `lib25519-sha512-m4nofpu.s` | `b01528e2a116b7eca4bbe20b279dd217aec5f4d858cb7f60bd4c47cbd82247fc` |
-
-The Ledger build (`ledger/build.sh`) applies the same filter to pqm4's copy and gets the same bytes.
