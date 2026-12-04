@@ -878,3 +878,76 @@ fn message_hashes_follow_the_specified_layout() {
         assert_ne!(MESSAGE_LABEL, DIGEST_LABEL);
     }
 }
+
+#[test]
+fn direct_digit_search_matches_the_reference_digits() {
+    let hashes = Hashes::<Signer>::new(&[0x5a; N]);
+    for (layer, index, fill) in [(0, 3, 0x11), (1, 200, 0x7e), (2, 65_535, 0xc4)] {
+        let key = Position::new(layer, index);
+        let message = core::array::from_fn(|i| fill ^ (i as u8).wrapping_mul(13));
+        let mut search = wots::DigitSearch::new(&hashes.pk_seed, key, &message);
+        for counter in 0..3_000u32 {
+            let counter = counter.to_be_bytes();
+            let (clear, digits) = wots::digits(&hashes, key, &message, &counter);
+            let (direct_clear, sum, words) = search.try_counter(&counter);
+            assert_eq!(
+                (direct_clear, sum, wots::digits_from_words(&words)),
+                (clear, wots::digit_sum(&digits), digits)
+            );
+        }
+    }
+}
+
+#[test]
+fn long_hash_core_matches_sha512() {
+    use crate::backend::{Sha512Core, State};
+    let input: Vec<u8> = (0..600u32).map(|i| (i * 7 + 3) as u8).collect();
+    for length in 0..=input.len() {
+        // Feed the input in two uneven parts so every buffer boundary is crossed.
+        let (first, second) = input[..length].split_at(length / 3);
+        let mut core = Sha512Core::new();
+        core.update(first);
+        core.update(second);
+        assert_eq!(
+            core.finish()[..],
+            Sha512::digest(&input[..length])[..],
+            "length {length}"
+        );
+    }
+}
+
+#[test]
+fn compact_sha512_matches_sha2() {
+    use sha2::digest::generic_array::GenericArray;
+    let mut ours = [0x0123_4567_89ab_cdef_u64; 8];
+    let mut theirs = ours;
+    for round in 0..200u32 {
+        let block: [u8; 128] = core::array::from_fn(|i| (i as u32 * 31 + round * 17) as u8);
+        crate::sha512::compress(&mut ours, &block);
+        sha2::compress512(
+            &mut theirs,
+            core::slice::from_ref(GenericArray::from_slice(&block)),
+        );
+        assert_eq!(ours, theirs, "round {round}");
+    }
+}
+
+#[test]
+fn signer_hmac_matches_the_hmac_crate() {
+    use crate::backend::{Hmac as SignerHmac, Sha512Core};
+    for key_len in [0usize, 20, 40, 127, 128, 129, 300] {
+        let key: Vec<u8> = (0..key_len).map(|i| (i * 7 + 1) as u8).collect();
+        for message_len in [0usize, 1, 111, 112, 128, 300] {
+            let message: Vec<u8> = (0..message_len).map(|i| (i * 13 + 5) as u8).collect();
+            let mut ours = SignerHmac::<Sha512Core>::new(&key);
+            ours.update(&message);
+            let mut theirs = Hmac::<Sha512>::new_from_slice(&key).unwrap();
+            theirs.update(&message);
+            assert_eq!(
+                ours.finalize()[..],
+                theirs.finalize().into_bytes()[..],
+                "key {key_len}, message {message_len}"
+            );
+        }
+    }
+}

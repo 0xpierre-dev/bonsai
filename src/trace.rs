@@ -23,8 +23,9 @@ pub struct Counts {
     /// SHA-512 compressions those T calls ran. A tree parent takes one and a compressed
     /// one-time public key nine.
     pub t_blocks: u32,
-    /// One-time digit hashes, two SHA-256 compressions each. The signer runs one per counter
-    /// it tries.
+    /// One-time digit hashes, one per counter the signer tries and one per layer verified.
+    /// Each is two SHA-256 compressions, but the signer compresses the first block once per
+    /// signed node, so each of its tries is one.
     pub digits: u32,
     /// Message digests, four SHA-512 compressions each for a 32-byte message. The signer runs
     /// one per randomizer it tries.
@@ -162,6 +163,24 @@ pub fn time_t(
         input[0] = hashes.t(position.tree_node(1, index), &input);
     }
     (clock() - start, input[0])
+}
+
+/// Times `calls` bare SHA-512 compressions through the signer's core: Bonsai's compact loop on
+/// 32-bit ARM and `sha2` elsewhere. Returns the time taken and the first output bytes, which
+/// the caller should use so the calls cannot be skipped.
+#[cfg(all(feature = "trace", feature = "sign"))]
+pub fn time_sha512_core(
+    calls: u32,
+    clock: &mut dyn FnMut() -> u64,
+) -> (u64, [u8; crate::params::N]) {
+    use crate::backend::compress;
+    let mut state = compress::SHA512_IV;
+    let block = [0x3c; 128];
+    let start = clock();
+    for _ in 0..calls {
+        compress::sha512(&mut state, &block);
+    }
+    (clock() - start, compress::node512(&state))
 }
 
 /// Splits a traced call's time into phases by reading the caller's clock between them. An

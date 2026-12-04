@@ -3,7 +3,7 @@
 //! Signing is deterministic: the same key and message always give the same signature. The
 //! signer retains its prepared top tree and rebuilds the selected lower trees. It wipes its seeds on
 //! drop but is not hardened against side channels or fault injection.
-use crate::backend::Signer;
+use crate::backend::{Backend, Hmac, Signer, State};
 use crate::hash::{message_digest, Address, Hashes, Kind, MessageDigest, Node, Position};
 use crate::params::{
     FORS_HEIGHT, FORS_TREES, HEIGHTS, KEY_LABEL, LIVE_HEIGHTS, MESSAGE_LABEL, N, PARAMETER_BLOCK,
@@ -15,9 +15,10 @@ use crate::trace::KeygenTrace;
 use crate::trace::{SignTrace, Stopwatch, TreeTrace};
 use crate::{fors, wots};
 use alloc::{vec, vec::Vec};
-use hmac::{Hmac, Mac};
-use sha2::{Digest, Sha512};
 use zeroize::Zeroize;
+
+/// HMAC-SHA512 on the signer's SHA-512 core.
+type SignerHmac = Hmac<<Signer as Backend>::Long>;
 
 /// Every level of a Merkle tree, leaves first, root last.
 type Levels = Vec<Vec<Node>>;
@@ -42,13 +43,13 @@ pub(crate) fn derive_secrets(mut first: Node, mut second: Node, mode: KeyMode) -
     key[N..].copy_from_slice(&second);
     first.zeroize();
     second.zeroize();
-    let parameters = Sha512::digest(PARAMETER_BLOCK);
+    let parameters = <Signer as Backend>::Long::new().hash(&[&PARAMETER_BLOCK]);
     let derive = |role: u8| -> Node {
-        let mut mac = Hmac::<Sha512>::new_from_slice(&key).unwrap();
+        let mut mac = SignerHmac::new(&key);
         mac.update(KEY_LABEL);
         mac.update(&[mode as u8, role]);
         mac.update(&parameters);
-        mac.finalize().into_bytes()[..N].try_into().unwrap()
+        mac.finalize()[..N].try_into().unwrap()
     };
     let secrets = (derive(0), derive(1));
     key.zeroize();
@@ -255,15 +256,16 @@ impl SigningKey {
     /// four bytes.
     /// Returns the randomizer, its message digest and how many randomizers it tried.
     fn randomizer(&self, message: &[u8]) -> (Node, MessageDigest, u32) {
-        let mut mac =
-            Hmac::<Sha512>::new_from_slice(&self.sk_prf).expect("HMAC takes a key of any length");
+        let mut mac = SignerHmac::new(&self.sk_prf);
         mac.update(&self.public_key[..N]);
         mac.update(MESSAGE_LABEL);
         mac.update(message);
         for counter in 0..=u32::MAX {
-            let tag = mac.clone().chain_update(counter.to_be_bytes()).finalize();
+            let mut attempt = mac.clone();
+            attempt.update(&counter.to_be_bytes());
+            let tag = attempt.finalize();
             let mut randomizer = [0; N];
-            randomizer.copy_from_slice(&tag.into_bytes()[..N]);
+            randomizer.copy_from_slice(&tag[..N]);
             let digest = message_digest::<Signer>(&randomizer, &self.public_key, message);
             if digest.grind == 0
                 && (self.mode == KeyMode::Custody || digest.index & PRUNED_POSITION_BITS == 0)
@@ -280,22 +282,54 @@ impl SigningKey {
         let mut roots = [[0; N]; FORS_TREES];
         for (tree, root_slot) in roots.iter_mut().enumerate() {
             let first = fors::first_leaf(tree);
-            let secret = |leaf: u32| {
-                let address = key.address(Kind::ForsSecret, [key.leaf, 0, first + leaf]);
-                self.hashes.f(address, &self.sk_seed)
-            };
-            let leaves = (0..1 << FORS_HEIGHT)
-                .map(|leaf| self.hashes.f(key.fors_node(0, first + leaf), &secret(leaf)))
-                .collect();
-            let levels = merkle_levels(&self.hashes, leaves, |height, index| {
-                key.fors_node(height, (first >> height) + index)
-            });
             let chosen = digest.fors_leaves[tree];
-            out.extend(secret(chosen));
-            out.extend(sibling_path(&levels, chosen).flatten());
-            *root_slot = *root(&levels);
+            let (tree_root, path) = self.fors_tree(key, first, chosen);
+            out.extend(self.fors_secret(key, first, chosen));
+            out.extend(path.iter().flatten());
+            *root_slot = tree_root;
         }
         fors::compress_roots(&self.hashes, key, &roots)
+    }
+
+    /// The secret value of leaf `leaf` of the FORS tree whose first leaf is `first`.
+    fn fors_secret(&self, key: Position, first: u32, leaf: u32) -> Node {
+        let address = key.address(Kind::ForsSecret, [key.leaf, 0, first + leaf]);
+        self.hashes.f(address, &self.sk_seed)
+    }
+
+    /// Builds the FORS tree whose first leaf is `first` one leaf at a time, holding one waiting
+    /// left node per height instead of every level, and returns its root and the sibling path
+    /// of leaf `chosen`, lowest sibling first. It hashes the same nodes at the same addresses as
+    /// building every level, only in a different order, so the output is the same.
+    fn fors_tree(&self, key: Position, first: u32, chosen: u32) -> (Node, [Node; FORS_HEIGHT]) {
+        let mut path = [[0; N]; FORS_HEIGHT];
+        let mut waiting = [[0; N]; FORS_HEIGHT];
+        let mut tree_root = [0; N];
+        for leaf in 0..1u32 << FORS_HEIGHT {
+            let secret = self.fors_secret(key, first, leaf);
+            let mut node = self.hashes.f(key.fors_node(0, first + leaf), &secret);
+            let (mut height, mut index) = (0, leaf);
+            loop {
+                if height == FORS_HEIGHT {
+                    tree_root = node;
+                    break;
+                }
+                if index == (chosen >> height) ^ 1 {
+                    path[height] = node;
+                }
+                if index & 1 == 0 {
+                    waiting[height] = node;
+                    break;
+                }
+                index >>= 1;
+                height += 1;
+                node = self.hashes.t(
+                    key.fors_node(height as u32, (first >> height) + index),
+                    &[waiting[height - 1], node],
+                );
+            }
+        }
+        (tree_root, path)
     }
 
     fn wots_secret(&self, key: Position, chain: usize) -> Node {
@@ -325,16 +359,17 @@ impl SigningKey {
         out: &mut Vec<u8>,
         stopwatch: &mut Stopwatch,
     ) -> (u64, u32) {
-        let (counter, digits) = (0..=u32::MAX)
+        let mut search = wots::DigitSearch::new(&self.hashes.pk_seed, key, message);
+        let (counter, words) = (0..=u32::MAX)
             .find_map(|counter| {
                 let counter = counter.to_be_bytes();
-                let (clear, digits) = wots::digits(&self.hashes, key, message, &counter);
-                sum_ok(clear, wots::digit_sum(&digits)).then_some((counter, digits))
+                let (clear, sum, words) = search.try_counter(&counter);
+                sum_ok(clear, sum).then_some((counter, words))
             })
             .expect("one-time counter exhausted");
         let search_ns = stopwatch.lap();
         out.extend(counter);
-        for (chain, digit) in digits.into_iter().enumerate() {
+        for (chain, digit) in wots::digits_from_words(&words).into_iter().enumerate() {
             let secret = self.wots_secret(key, chain);
             out.extend(wots::chain(&self.hashes, key, chain, secret, 0, digit));
         }
@@ -359,12 +394,12 @@ impl SigningKey {
         let mut levels = merkle_levels(&self.hashes, leaves, |h, i| key.tree_node(h, i));
         let merkle_ns = stopwatch.lap();
         for h in live..full {
-            let mut mac = Hmac::<Sha512>::new_from_slice(&self.sk_prf).unwrap();
+            let mut mac = SignerHmac::new(&self.sk_prf);
             mac.update(&self.public_key[..N]);
             mac.update(PRUNED_NODE_LABEL);
             mac.update(&key.tree_node(h as u32, 1));
             let pair = levels.last_mut().unwrap();
-            pair.push(mac.finalize().into_bytes()[..N].try_into().unwrap());
+            pair.push(mac.finalize()[..N].try_into().unwrap());
             let parent = self.hashes.t(key.tree_node(h as u32 + 1, 0), pair);
             levels.push(vec![parent]);
         }
@@ -446,4 +481,37 @@ fn sibling_path(levels: &Levels, leaf: u32) -> impl Iterator<Item = &Node> {
 
 fn root(levels: &Levels) -> &Node {
     &levels[levels.len() - 1][0]
+}
+
+#[cfg(test)]
+mod streamed_fors_tests {
+    use super::*;
+
+    /// Streaming a FORS tree gives the root and sibling path that building every level gives,
+    /// for every leaf a signature can choose.
+    #[test]
+    fn streamed_fors_tree_matches_every_level_built() {
+        let key = SigningKey::from_seeds(KeyMode::Regular, [1; N], [2; N], [3; N]);
+        for (tree, index) in [(0, 0x1234_5678), (FORS_TREES - 1, 0xffff_ff00)] {
+            let position = Position::new(0, index);
+            let first = fors::first_leaf(tree);
+            let leaves = (0..1 << FORS_HEIGHT)
+                .map(|leaf| {
+                    let secret = key.fors_secret(position, first, leaf);
+                    key.hashes.f(position.fors_node(0, first + leaf), &secret)
+                })
+                .collect();
+            let levels = merkle_levels(&key.hashes, leaves, |height, index| {
+                position.fors_node(height, (first >> height) + index)
+            });
+            for chosen in 0..1 << FORS_HEIGHT {
+                let (tree_root, path) = key.fors_tree(position, first, chosen);
+                assert_eq!(tree_root, *root(&levels), "leaf {chosen}");
+                assert!(
+                    path.iter().eq(sibling_path(&levels, chosen)),
+                    "leaf {chosen}"
+                );
+            }
+        }
+    }
 }

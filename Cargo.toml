@@ -12,15 +12,18 @@ default = ["std", "ring-verifier"]
 ring-verifier = ["dep:ring"]
 std = ["sign"]
 # Key generation and signing. Verification alone needs no allocator.
-sign = ["dep:hmac", "dep:zeroize"]
+sign = ["dep:zeroize"]
 # Phase timing and hash-call counts for profiling on devices. See `src/trace.rs`.
 trace = []
 
 [dependencies]
-hmac = { version = "0.12.1", optional = true }
 ring = { optional = true, version = "0.17.14", default-features = false }
-sha2 = { version = "0.10.9", default-features = false }
+sha2 = { version = "0.10.9", default-features = false, features = ["compress"] }
 zeroize = { version = "1.8", default-features = false, optional = true }
+
+[dev-dependencies]
+# An independent HMAC to check the signer's own against.
+hmac = "0.12.1"
 
 # Building a key and signing take a few hundred thousand hashes.
 [profile.test]
