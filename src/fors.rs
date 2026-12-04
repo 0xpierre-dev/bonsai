@@ -1,10 +1,11 @@
 //! FORS: the few-time signature over the message digest.
+use crate::backend::Backend;
 use crate::hash::{fold_path, Hashes, Kind, MessageDigest, Node, Position, Reader};
 use crate::params::{FORS_HEIGHT, FORS_TREES, N};
 
 /// Recovers the FORS public key from the eighteen proofs in a signature.
 pub(crate) fn public_key_from_signature(
-    hashes: &Hashes,
+    hashes: &Hashes<impl Backend>,
     digest: &MessageDigest,
     signature: &mut Reader,
 ) -> Node {
@@ -26,6 +27,10 @@ pub(crate) fn first_leaf(tree: usize) -> u32 {
     (tree as u32) << FORS_HEIGHT
 }
 
-pub(crate) fn compress_roots(hashes: &Hashes, key: Position, roots: &[Node; FORS_TREES]) -> Node {
+pub(crate) fn compress_roots(
+    hashes: &Hashes<impl Backend>,
+    key: Position,
+    roots: &[Node; FORS_TREES],
+) -> Node {
     hashes.t(key.address(Kind::ForsRoots, [key.leaf, 0, 0]), roots)
 }

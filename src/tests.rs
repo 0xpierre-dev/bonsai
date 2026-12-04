@@ -2,6 +2,7 @@
 //!
 //! `ZPQ_BLESS=1 cargo test` rewrites those files from the reference signer. Without it the
 //! test fails if they differ.
+use crate::backend::Signer;
 use crate::hash::{fold_path, inner_hash, message_digest, message_hash, Hashes, Position, Reader};
 use crate::params::{
     DIGEST_LABEL, FORS_PROOF_BYTES, FORS_TREES, HEIGHTS, KEY_LABEL, LIVE_HEIGHTS, MESSAGE_LABEL, N,
@@ -78,9 +79,9 @@ struct Trace {
 }
 
 fn trace(public_key: &[u8; PUBLIC_KEY_BYTES], message: &[u8], signature: &[u8]) -> Trace {
-    let hashes = Hashes::new(public_key[..N].try_into().unwrap());
+    let hashes = Hashes::<Signer>::new(public_key[..N].try_into().unwrap());
     let mut signature = Reader(signature);
-    let digest = message_digest(&signature.node(), public_key, message);
+    let digest = message_digest::<Signer>(&signature.node(), public_key, message);
     let fors_public_key = fors::public_key_from_signature(&hashes, &digest, &mut signature);
     let mut signed = fors_public_key;
     let mut index = digest.index;
@@ -350,7 +351,7 @@ fn smallest_counters(
     signature: &[u8],
 ) -> [bool; HEIGHTS.len()] {
     let trace = trace(public_key, message, signature);
-    let hashes = Hashes::new(public_key[..N].try_into().unwrap());
+    let hashes = Hashes::<Signer>::new(public_key[..N].try_into().unwrap());
     let mut index = trace.hypertree_index;
     core::array::from_fn(|layer| {
         let key = Position::new(layer, index);
@@ -668,7 +669,7 @@ fn signs_and_verifies_messages_of_many_lengths() {
 #[test]
 fn digits_skip_exactly_the_leading_bit() {
     let seed = [7; N];
-    let hashes = Hashes::new(&seed);
+    let hashes = Hashes::<Signer>::new(&seed);
     let key = Position::new(1, 12345);
     for counter in 0..64u32 {
         let c = counter.to_be_bytes();
@@ -773,7 +774,7 @@ fn honest_signers_take_the_first_qualifying_randomizer() {
         let public_key: &[u8; PUBLIC_KEY_BYTES] = case.public_key.as_slice().try_into().unwrap();
         let position = |counter| {
             let randomizer = randomizer_for(&sk_prf, public_key, &case.message, counter);
-            message_digest(&randomizer, public_key, &case.message).index
+            message_digest::<Signer>(&randomizer, public_key, &case.message).index
         };
         match mode_of(&case) {
             KeyMode::Custody => assert_eq!(counter, 0, "{}", case.name),
@@ -804,7 +805,10 @@ fn message_hashes_follow_the_specified_layout() {
         ]
         .concat();
         let inner: [u8; 64] = Sha512::digest(&inner_input).into();
-        assert_eq!(inner, inner_hash(&randomizer, &public_key, message));
+        assert_eq!(
+            inner,
+            inner_hash::<Signer>(&randomizer, &public_key, message)
+        );
 
         let digest_input = [
             b"ZPQ-SHA2-160/DGST/v1",
@@ -815,7 +819,10 @@ fn message_hashes_follow_the_specified_layout() {
         ]
         .concat();
         let digest: [u8; 64] = Sha512::digest(&digest_input).into();
-        assert_eq!(digest, message_hash(&randomizer, &public_key, message));
+        assert_eq!(
+            digest,
+            message_hash::<Signer>(&randomizer, &public_key, message)
+        );
 
         assert_eq!(inner_input.len(), 80 + message.len());
         assert_eq!(digest_input.len(), 128);
