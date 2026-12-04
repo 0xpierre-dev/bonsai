@@ -201,17 +201,28 @@ mod portable {
         }
 
         fn update(&mut self, mut input: &[u8]) {
-            while !input.is_empty() {
+            if self.filled > 0 {
                 let take = (128 - self.filled).min(input.len());
                 self.block[self.filled..self.filled + take].copy_from_slice(&input[..take]);
                 self.filled += take;
                 input = &input[take..];
-                if self.filled == 128 {
-                    compress::sha512(&mut self.state, &self.block);
-                    self.blocks += 1;
-                    self.filled = 0;
+                if self.filled < 128 {
+                    return;
                 }
+                compress::sha512(&mut self.state, &self.block);
+                self.blocks += 1;
+                self.filled = 0;
             }
+            // Whole blocks are compressed straight from `input` and never copied into `block`,
+            // so the padded key an HMAC starts with stays out of the state it keeps and clones.
+            let mut blocks = input.chunks_exact(128);
+            for block in &mut blocks {
+                compress::sha512(&mut self.state, block.try_into().expect("one block"));
+                self.blocks += 1;
+            }
+            let rest = blocks.remainder();
+            self.block[..rest.len()].copy_from_slice(rest);
+            self.filled = rest.len();
         }
 
         fn finish(mut self) -> [u8; 64] {
@@ -230,6 +241,20 @@ mod portable {
                 chunk.copy_from_slice(&word.to_be_bytes());
             }
             digest
+        }
+    }
+
+    #[cfg(all(test, feature = "sign"))]
+    mod tests {
+        use super::Sha512Core;
+        use crate::backend::Hmac;
+
+        /// The padded keys go straight into the compression, so the states an HMAC keeps and
+        /// clones hold no key bytes.
+        #[test]
+        fn hmac_state_holds_no_key_bytes() {
+            let hmac = Hmac::<Sha512Core>::new(&[0xa7; 40]);
+            assert!(hmac.inner.block == [0; 128] && hmac.outer.block == [0; 128]);
         }
     }
 
