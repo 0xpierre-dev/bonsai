@@ -6,6 +6,8 @@ use hybrid_array::Array;
 use lean::{FWords, Prefix256, TWords};
 use sha2::{Digest, Sha256, Sha512};
 use typenum::{U18, U20, U53};
+#[cfg(feature = "bench")]
+pub mod bench;
 mod lean;
 mod lower_cache;
 pub const N: usize = 20;
