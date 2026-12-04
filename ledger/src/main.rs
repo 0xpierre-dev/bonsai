@@ -83,8 +83,11 @@ impl TryFrom<ApduHeader> for Instruction {
 }
 
 fn home() -> NbglHomeAndSettings {
+    #[cfg(target_os = "nanosplus")]
     const GLYPH: NbglGlyph =
         NbglGlyph::from_include(include_gif!("glyphs/home_nano_nbgl.png", NBGL));
+    #[cfg(target_os = "flex")]
+    const GLYPH: NbglGlyph = NbglGlyph::from_include(include_gif!("glyphs/crab_64x64.gif", NBGL));
 
     NbglHomeAndSettings::new().glyph(&GLYPH).infos(
         "ZPQ 7812 Test",
