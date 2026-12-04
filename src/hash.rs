@@ -90,11 +90,15 @@ impl<B: Backend> Hashes<B> {
 
     /// F: one node to one node, with SHA-256. Used for chain steps, FORS leaves and secrets.
     pub(crate) fn f(&self, address: Address, value: &Node) -> Node {
+        #[cfg(feature = "trace")]
+        crate::trace::count_f();
         truncate(&self.short.clone().hash(&[&address, value]))
     }
 
     /// T: several nodes to one node, with SHA-512.
     pub(crate) fn t(&self, address: Address, nodes: &[Node]) -> Node {
+        #[cfg(feature = "trace")]
+        crate::trace::count_t(address.len() + nodes.len() * N);
         truncate(&self.long.clone().hash(&[&address, nodes.as_flattened()]))
     }
 }
@@ -154,6 +158,8 @@ pub(crate) fn message_digest<B: Backend>(
     public_key: &[u8; PUBLIC_KEY_BYTES],
     message: &[u8],
 ) -> MessageDigest {
+    #[cfg(feature = "trace")]
+    crate::trace::count_message_digest();
     let digest = message_hash::<B>(randomizer, public_key, message);
     let fors_bits = FORS_TREES * FORS_HEIGHT;
     MessageDigest {

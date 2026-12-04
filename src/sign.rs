@@ -10,6 +10,9 @@ use crate::params::{
     PRUNED_NODE_LABEL, PRUNED_POSITION_BITS, PUBLIC_KEY_BYTES, SIGNATURE_BYTES, WOTS_CHAINS,
     WOTS_DIGIT_SUM, WOTS_MAX_DIGIT,
 };
+#[cfg(feature = "trace")]
+use crate::trace::KeygenTrace;
+use crate::trace::{SignTrace, Stopwatch, TreeTrace};
 use crate::{fors, wots};
 use alloc::{vec, vec::Vec};
 use hmac::{Hmac, Mac};
@@ -78,6 +81,29 @@ impl SigningKey {
         Self::build(mode, sk_seed, sk_prf, pk_seed, workers)
     }
 
+    /// [`Self::from_seeds`], also timing each phase of the key setup with `clock`, which
+    /// returns nanoseconds. Gives the same key.
+    #[cfg(feature = "trace")]
+    #[must_use]
+    pub fn from_seeds_traced(
+        mode: KeyMode,
+        sk_seed: Node,
+        sk_prf: Node,
+        pk_seed: Node,
+        clock: &mut dyn FnMut() -> u64,
+    ) -> (Self, KeygenTrace) {
+        #[cfg(feature = "std")]
+        let workers = std::thread::available_parallelism().map_or(1, usize::from);
+        #[cfg(not(feature = "std"))]
+        let workers = 1;
+        let mut stopwatch = Stopwatch::new(clock);
+        let (sk_seed, sk_prf) = derive_secrets(sk_seed, sk_prf, mode);
+        let secrets_ns = stopwatch.lap();
+        let (key, top) =
+            Self::build_derived(mode, sk_seed, sk_prf, pk_seed, workers, &mut stopwatch);
+        (key, KeygenTrace { secrets_ns, top })
+    }
+
     pub(crate) fn build(
         mode: KeyMode,
         sk_seed: Node,
@@ -86,6 +112,26 @@ impl SigningKey {
         workers: usize,
     ) -> Self {
         let (sk_seed, sk_prf) = derive_secrets(sk_seed, sk_prf, mode);
+        Self::build_derived(
+            mode,
+            sk_seed,
+            sk_prf,
+            pk_seed,
+            workers,
+            &mut Stopwatch::off(),
+        )
+        .0
+    }
+
+    /// Builds the key from the derived secret seeds, timing the top tree with `stopwatch`.
+    fn build_derived(
+        mode: KeyMode,
+        sk_seed: Node,
+        sk_prf: Node,
+        pk_seed: Node,
+        workers: usize,
+        stopwatch: &mut Stopwatch,
+    ) -> (Self, TreeTrace) {
         let mut key = Self {
             mode,
             sk_seed,
@@ -96,9 +142,11 @@ impl SigningKey {
         };
         let top = Position::new(TOP_LAYER, 0);
         key.public_key[..N].copy_from_slice(&pk_seed);
-        key.top = key.tree(top, if mode == KeyMode::Custody { workers } else { 1 });
+        let workers = if mode == KeyMode::Custody { workers } else { 1 };
+        let (levels, trace) = key.tree(top, workers, stopwatch);
+        key.top = levels;
         key.public_key[N..].copy_from_slice(root(&key.top));
-        key
+        (key, trace)
     }
 
     /// The public seed followed by the hypertree root.
@@ -111,7 +159,27 @@ impl SigningKey {
     /// copies and restores of this key: 2^21 signatures in regular mode or 2^28 in custody mode.
     #[must_use]
     pub fn sign(&self, message: &[u8]) -> [u8; SIGNATURE_BYTES] {
-        self.sign_choosing(message, |_layer, clear, sum| clear && sum == WOTS_DIGIT_SUM)
+        let mut trace = SignTrace::default();
+        self.sign_choosing(message, honest_counter, &mut Stopwatch::off(), &mut trace)
+    }
+
+    /// [`Self::sign`], also timing each phase of the signature with `clock`, which returns
+    /// nanoseconds. Gives the same signature.
+    #[cfg(feature = "trace")]
+    #[must_use]
+    pub fn sign_traced(
+        &self,
+        message: &[u8],
+        clock: &mut dyn FnMut() -> u64,
+    ) -> ([u8; SIGNATURE_BYTES], SignTrace) {
+        let mut trace = SignTrace::default();
+        let signature = self.sign_choosing(
+            message,
+            honest_counter,
+            &mut Stopwatch::new(clock),
+            &mut trace,
+        );
+        (signature, trace)
     }
 
     /// Every level of the prepared top tree, leaves first.
@@ -129,39 +197,54 @@ impl SigningKey {
         message: &[u8],
         sum_ok: impl Fn(usize, bool, u32) -> bool,
     ) -> [u8; SIGNATURE_BYTES] {
-        self.sign_choosing(message, sum_ok)
+        let mut trace = SignTrace::default();
+        self.sign_choosing(message, sum_ok, &mut Stopwatch::off(), &mut trace)
     }
 
-    /// Signs, giving each layer the first counter from zero upward that `sum_ok` accepts.
+    /// Signs, giving each layer the first counter from zero upward that `sum_ok` accepts,
+    /// and times each phase with `stopwatch` into `trace`. Returning only the signature keeps
+    /// one copy of it on the stack, which small devices need.
     fn sign_choosing(
         &self,
         message: &[u8],
         sum_ok: impl Fn(usize, bool, u32) -> bool,
+        stopwatch: &mut Stopwatch,
+        trace: &mut SignTrace,
     ) -> [u8; SIGNATURE_BYTES] {
-        let (randomizer, digest) = self.randomizer(message);
+        let (randomizer, digest, tries) = self.randomizer(message);
+        trace.randomizer_ns = stopwatch.lap();
+        trace.randomizer_tries = tries;
         let mut out = Vec::with_capacity(SIGNATURE_BYTES);
         out.extend(randomizer);
 
         let mut signed = self.fors_sign(&digest, &mut out);
+        trace.fors_ns = stopwatch.lap();
         let mut index = digest.index;
         for layer in 0..HEIGHTS.len() {
             let key = Position::new(layer, index);
-            self.wots_sign(
+            let (search_ns, tries) = self.wots_sign(
                 key,
                 &signed,
                 |clear, sum| sum_ok(layer, clear, sum),
                 &mut out,
+                stopwatch,
             );
+            trace.wots_search_ns[layer] = search_ns;
+            trace.wots_tries[layer] = tries;
+            trace.wots_chains_ns[layer] = stopwatch.lap();
             let rebuilt;
             let levels = if layer == TOP_LAYER {
                 &self.top
             } else {
-                rebuilt = self.tree(key, 1);
+                let (levels, tree) = self.tree(key, 1, stopwatch);
+                trace.lower_trees[layer] = tree;
+                rebuilt = levels;
                 &rebuilt
             };
             out.extend(sibling_path(levels, key.leaf).flatten());
             signed = *root(levels);
             index = key.tree;
+            trace.paths_ns += stopwatch.lap();
         }
         out.try_into().expect("the fields add up to a signature")
     }
@@ -170,7 +253,8 @@ impl SigningKey {
     /// takes the message, so the randomizer depends on it through the secret key. The counter
     /// comes last, so the HMAC state after the message is computed once and each trial appends
     /// four bytes.
-    pub(crate) fn randomizer(&self, message: &[u8]) -> (Node, MessageDigest) {
+    /// Returns the randomizer, its message digest and how many randomizers it tried.
+    fn randomizer(&self, message: &[u8]) -> (Node, MessageDigest, u32) {
         let mut mac =
             Hmac::<Sha512>::new_from_slice(&self.sk_prf).expect("HMAC takes a key of any length");
         mac.update(&self.public_key[..N]);
@@ -184,7 +268,7 @@ impl SigningKey {
             if digest.grind == 0
                 && (self.mode == KeyMode::Custody || digest.index & PRUNED_POSITION_BITS == 0)
             {
-                return (randomizer, digest);
+                return (randomizer, digest, counter.saturating_add(1));
             }
         }
         unreachable!("randomizer counter exhausted")
@@ -231,13 +315,16 @@ impl SigningKey {
     /// from zero until the digit sum satisfies `sum_ok`. The search runs in order on one
     /// thread, so the honest signer always emits the smallest qualifying counter. A one-time
     /// key that released a second set of digits would be close to forgeable.
+    ///
+    /// Returns the time the search took by `stopwatch`, and how many counters it tried.
     fn wots_sign(
         &self,
         key: Position,
         message: &Node,
         sum_ok: impl Fn(bool, u32) -> bool,
         out: &mut Vec<u8>,
-    ) {
+        stopwatch: &mut Stopwatch,
+    ) -> (u64, u32) {
         let (counter, digits) = (0..=u32::MAX)
             .find_map(|counter| {
                 let counter = counter.to_be_bytes();
@@ -245,23 +332,32 @@ impl SigningKey {
                 sum_ok(clear, wots::digit_sum(&digits)).then_some((counter, digits))
             })
             .expect("one-time counter exhausted");
+        let search_ns = stopwatch.lap();
         out.extend(counter);
         for (chain, digit) in digits.into_iter().enumerate() {
             let secret = self.wots_secret(key, chain);
             out.extend(wots::chain(&self.hashes, key, chain, secret, 0, digit));
         }
+        (search_ns, u32::from_be_bytes(counter).saturating_add(1))
     }
 
-    /// Build the live part of this tree, then fold in each omitted right sibling.
-    fn tree(&self, key: Position, workers: usize) -> Levels {
+    /// Build the live part of this tree, then fold in each omitted right sibling, timing each
+    /// of the three with `stopwatch`.
+    fn tree(
+        &self,
+        key: Position,
+        workers: usize,
+        stopwatch: &mut Stopwatch,
+    ) -> (Levels, TreeTrace) {
         let full = HEIGHTS[key.layer];
         let live = match self.mode {
             KeyMode::Regular => LIVE_HEIGHTS[key.layer],
             KeyMode::Custody => full,
         };
-        let mut levels = merkle_levels(&self.hashes, self.leaves(key, live, workers), |h, i| {
-            key.tree_node(h, i)
-        });
+        let leaves = self.leaves(key, live, workers);
+        let leaves_ns = stopwatch.lap();
+        let mut levels = merkle_levels(&self.hashes, leaves, |h, i| key.tree_node(h, i));
+        let merkle_ns = stopwatch.lap();
         for h in live..full {
             let mut mac = Hmac::<Sha512>::new_from_slice(&self.sk_prf).unwrap();
             mac.update(&self.public_key[..N]);
@@ -272,7 +368,12 @@ impl SigningKey {
             let parent = self.hashes.t(key.tree_node(h as u32 + 1, 0), pair);
             levels.push(vec![parent]);
         }
-        levels
+        let trace = TreeTrace {
+            leaves_ns,
+            merkle_ns,
+            pruned_ns: stopwatch.lap(),
+        };
+        (levels, trace)
     }
     fn leaves(&self, key: Position, height: usize, workers: usize) -> Vec<Node> {
         let mut leaves = vec![[0; N]; 1 << height];
@@ -299,6 +400,12 @@ impl SigningKey {
         fill(0, &mut leaves);
         leaves
     }
+}
+
+/// The rule an honest signer applies in every layer: the leading bit clear and the digits at
+/// the required sum.
+fn honest_counter(_layer: usize, clear: bool, sum: u32) -> bool {
+    clear && sum == WOTS_DIGIT_SUM
 }
 
 impl Drop for SigningKey {

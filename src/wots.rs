@@ -22,6 +22,8 @@ pub(crate) fn digits<B: Backend>(
     message: &Node,
     counter: &[u8],
 ) -> (bool, Digits) {
+    #[cfg(feature = "trace")]
+    crate::trace::count_digits();
     let digest = B::Short::new().hash(&[
         WOTS_LABEL,
         &hashes.pk_seed,

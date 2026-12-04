@@ -13,6 +13,8 @@ ring-verifier = ["dep:ring"]
 std = ["sign"]
 # Key generation and signing. Verification alone needs no allocator.
 sign = ["dep:hmac", "dep:zeroize"]
+# Phase timing and hash-call counts for profiling on devices. See `src/trace.rs`.
+trace = []
 
 [dependencies]
 hmac = { version = "0.12.1", optional = true }
