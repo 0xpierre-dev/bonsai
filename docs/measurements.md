@@ -1,17 +1,27 @@
 # Measurements and vectors
 
-Both signing modes met their setup and signing limits on the measured hardware. The physical device and native x86-64 runs used the implementation in [9458f21](https://github.com/valargroup/bonsai/commit/9458f2141fbdc5d24b4e9a4176b19fbad6adae25), whose reference signer and firmware are unchanged through 1e06d5a.
+Both signing modes met their setup and signing limits on the measured hardware. The December 2 Nano S Plus run and the native x86-64 runs used the implementation in [9458f21](https://github.com/valargroup/bonsai/commit/9458f2141fbdc5d24b4e9a4176b19fbad6adae25), whose reference signer and firmware are unchanged through 1e06d5a.
 
-**These measurements predate the current key derivation and message hash.** The measured implementation produced 7,860-byte signatures ending in a 48-byte SHA-384 binding of the public key and message, which the current scheme drops. It derived the secret seeds under the label `ZPQ-SHA2-160/7860/key/v1` without the parameter block now in [section 4 of the specification](spec.md#4-key-generation). Its randomizer and message digest took the message only through the binding, where the current ones take the message itself ([section 5](spec.md#5-signing)). The current code derives different secrets from the same inputs, so its public key, vectors and firmware binary differ from the ones measured. Key setup does exactly the same work, and so does each one-time counter trial. Each randomizer candidate now does slightly more: on the device, four full SHA-512 compressions and two whose message schedule is computed ahead, where the measured firmware did four and one. The device no longer computes the binding, once per signature. A regular signature tries about 512 candidates on average. The number of trials for each message also changes with the key. Neither the device nor the x86-64 host has been re-run since these changes, so it is not measured how much signing time changed, or whether the regular signing p90 stays below its limit.
+**The December 2 Nano S Plus and x86-64 measurements predate the current key derivation and message hash.** The measured implementation produced 7,860-byte signatures ending in a 48-byte SHA-384 binding of the public key and message, which the current scheme drops. It derived the secret seeds under the label `ZPQ-SHA2-160/7860/key/v1` without the parameter block now in [section 4 of the specification](spec.md#4-key-generation). Its randomizer and message digest took the message only through the binding, where the current ones take the message itself ([section 5](spec.md#5-signing)). The current code derives different secrets from the same inputs, so its public key, vectors and firmware binary differ from the ones measured. Key setup does exactly the same work, and so does each one-time counter trial. Each randomizer candidate now does slightly more: on the device, four full SHA-512 compressions and two whose message schedule is computed ahead, where the measured firmware did four and one. The device no longer computes the binding, once per signature. A regular signature tries about 512 candidates on average. The number of trials for each message also changes with the key. The x86-64 host has not been re-run since these changes. A Ledger Flex and a Nano S Plus, which share the same secure element, have run the current regular signer, built with this repository's own SHA-256 and SHA-512 in place of the assembly. Both met both limits with room to spare.
 
 | Quantity | Prediction | Measured | Limit |
 | --- | ---: | ---: | ---: |
-| Nano S Plus, fresh regular setup | 21.2 s | 20.33 s | 30 s |
-| Nano S Plus, regular signing p90 | 24.8 s | 23.96 s (30 signatures) | 25 s |
+| Ledger Flex, fresh regular setup, current signer | | 11.38 s | 30 s |
+| Ledger Flex, regular signing p90, current signer | | 13.36 s (30 signatures) | 25 s |
+| Nano S Plus, fresh regular setup, current signer | | 11.10 s | 30 s |
+| Nano S Plus, regular signing p90, current signer | | 13.08 s (30 signatures) | 25 s |
+| Nano S Plus, fresh regular setup, December 2 build | 21.2 s | 20.33 s | 30 s |
+| Nano S Plus, regular signing p90, December 2 build | 24.8 s | 23.96 s (30 signatures) | 25 s |
 | Four x86-64 vCPUs without SHA-NI, fresh custody setup | 3.3 s (scaled) | 3.13 s (median of three) | 10 s |
 | Four x86-64 vCPUs, custody signing | About 100 ms per signature | 142.66 ms p90 (90 signatures) | 1 s |
 
-### Physical Nano S Plus
+### Current signer on a Ledger Flex and a Nano S Plus
+
+On December 4, 2026, a Ledger Flex on OS 1.6.1 ran the signer built against Ledger's C SDK release v26.6.5, application hash `24df0550e274097f279097caf31a42aaa3b948950b3e25f23c7838c8dc0efb27`. It completed fresh setup over USB in 11.384635 s with an empty companion cache, then signed messages 130 through 159 with that cache retained. Median signing was 12.12 s and nearest-rank p90 was 13.357 s. The range was 11.33–14.63 s. Timings include USB exchanges and host work through the last response, before independent verification. All 30 signatures verified, and the first ten matched the current vectors byte for byte. Its tree hashes and searches use this repository's own Rust ([lean.rs](../ledger/src/scheme/lean.rs)), built at optimization level 3 for the CPU that Ledger's C SDK targets on this chip, and it links no third-party assembly.
+
+The same day, a Nano S Plus on OS 1.7.0 ran the same tree built for it with the pinned image's SDK, application hash `63b81177e38d2d8779054533ec7921b01f44e7faa669acd10f1e4b0569d1d64a`. Setup took 11.102 s. Median signing was 11.85 s and nearest-rank p90 was 13.080 s, with a range of 11.06–14.35 s. All 30 signatures verified, the first ten matched the current vectors, and all 30 were byte for byte the Flex's. The raw samples list the December 2 Nano S Plus run first, then the Flex, then this run. [Raw Ledger samples](ledger-timings.csv)
+
+### Physical Nano S Plus, December 2
 
 On December 2, 2026, the device completed fresh setup over USB in 20.326222 s with an empty companion cache. It then signed messages 130 through 159 with that cache retained. Median signing was 22.24 s. Nearest-rank p90 was 23.957255 s, the 27th sorted observation and 1.04 s below the limit. One signature exceeded 25 s. The range was 15.76–26.21 s. Timings include USB exchanges and host work through the last response, before independent verification. [Raw Ledger samples](ledger-timings.csv)
 
@@ -37,7 +47,7 @@ Regular pruning leaves 512 top leaves and 128 leaves in each selected lower tree
 
 ## Reproduction
 
-- **Ledger.** Build the firmware as described in the [device guide](ledger.md). With the selected fixture running on an unlocked Nano S Plus, run `python3 host/measure_ledger.py --usb selected-ledger.csv`. The runner starts with an empty companion cache, sets up one key and signs public fixture messages 130 through 159. Each signature passes independent verification. The first ten also match the checked-in vectors. Signing time includes the exchanges and companion work through the final response, before independent verification.
+- **Ledger.** Build the firmware as described in the [device guide](ledger.md). With the selected fixture running on an unlocked Nano S Plus, run `python3 host/measure_ledger.py --usb selected-ledger.csv`. For a Flex, build with `LEDGER_SDK_TAG=v26.6.5 ./ledger/build.sh flex` and add `--device Flex`. The runner starts with an empty companion cache, sets up one key and signs public fixture messages 130 through 159. Each signature passes independent verification. The first ten also match the checked-in vectors. Signing time includes the exchanges and companion work through the final response, before independent verification.
 - **Custody.** On Linux x86-64, run `cargo build --release --locked --example custody_timing`, then run `taskset -c 0-3 target/release/examples/custody_timing` using four CPUs available on that host. The harness times fresh key setup and each signature, keeps the prepared tree in memory and verifies each result outside the timer. Record the source commit, CPU model and SHA instruction availability with the CSV. For both runs the nearest-rank p90 is the 27th of 30 sorted observations.
 
 ## Historical baseline

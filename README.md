@@ -42,7 +42,7 @@ The default Rust verifier uses `ring` for SHA-256 and SHA-512. Building it requi
 | Message hash | Two-stage SHA-512 over a keyed randomizer, the public key and the message itself |
 | Modeled FORS lifetime at 160 classical bits | About 2^21.48 signatures for a regular key and 2^28.78 for a custody key |
 
-On a physical Nano S Plus, regular setup took 20.33 s and signing took 23.96 s at p90 (30 signatures). On four x86-64 vCPUs without SHA-NI, custody setup took 3.13 s at the median and signing took 142.66 ms at p90 (90 signatures). Both runs used commit 9458f21, before the current key derivation and message hash, and have not been repeated since. The message hash now costs slightly more per randomizer candidate, and signatures are 48 bytes shorter. [Measurements and raw samples](docs/measurements.md)
+On a physical Nano S Plus, the current regular signer took 11.10 s for setup and 13.08 s at p90 for signing (30 signatures), and a Ledger Flex took 11.38 s and 13.36 s, with no third-party assembly. An earlier Nano S Plus build at commit 9458f21, before the current key derivation and message hash, took 20.33 s and 23.96 s. On four x86-64 vCPUs without SHA-NI, custody setup took 3.13 s at the median and signing took 142.66 ms at p90 (90 signatures). That x86-64 run also used commit 9458f21 and has not been repeated since. The message hash now costs slightly more per randomizer candidate, and signatures are 48 bytes shorter. [Measurements and raw samples](docs/measurements.md)
 
 ## Tests
 
