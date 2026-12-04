@@ -25,11 +25,12 @@ def main():
     transport = parser.add_mutually_exclusive_group(required=True)
     transport.add_argument("--usb", action="store_true")
     transport.add_argument("--emulator-port", type=int)
+    parser.add_argument("--device", default="Nano S+", help="device name for the CSV with --usb")
     parser.add_argument("output", type=Path, help="new CSV file")
     args = parser.parse_args()
     app = TimedApp(HidTransport() if args.usb else
                    SpeculosTransport("127.0.0.1", args.emulator_port, 240))
-    source = "Nano S+" if args.usb else "Speculos"
+    source = args.device if args.usb else "Speculos"
     cache = {}
     timings = []
     with args.output.open("x", newline="") as out:
