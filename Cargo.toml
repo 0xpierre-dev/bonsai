@@ -1,10 +1,13 @@
 [package]
 name = "zpq-sha2-160"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.87"
-license = "Apache-2.0"
-publish = false
+license = "Apache-2.0 AND CC0-1.0"
+repository = "https://github.com/valargroup/bonsai"
+readme = "README.md"
+keywords = ["zcash", "post-quantum", "signature", "hash-based"]
+categories = ["cryptography", "no-std"]
 description = "Bonsai (ZPQ-SHA2-160), an experimental hash-based signature scheme for Zcash transparent outputs"
 
 [features]
