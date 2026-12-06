@@ -31,6 +31,8 @@ assert!(zpq_sha2_160::verify(&key.public_key(), b"message", &signature));
 
 The default Rust verifier uses `ring` for SHA-256 and SHA-512. Building it requires a C toolchain for the target. For verification alone, enable `ring-verifier` with default features disabled. Disabling all features selects the portable RustCrypto verifier. The reference signer uses RustCrypto in every configuration.
 
+On ARM64, `sha2` 0.10 hashes in software unless its `asm` feature is on. The `sha2-aarch64` feature turns it on for little-endian ARM64 targets other than Windows. On Linux, Android and Apple systems RustCrypto then uses the ARMv8 SHA-2 instructions when the CPU has them. The feature requires a C toolchain for the target and Cargo's feature resolver 2.
+
 ## Parameters
 
 | | |

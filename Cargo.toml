@@ -23,11 +23,23 @@ trace = []
 # A Cortex-M0 can't build it, and on a Cortex-M3 its long multiplies take data-dependent time.
 # Targets other than 32-bit little-endian ARM ignore it.
 sha512-m4-asm = []
+# For little-endian ARM64 other than Windows: turn on `sha2`'s `asm` feature, so that it hashes
+# with the ARMv8 SHA-2 instructions when the CPU has them. `sha2` 0.10 otherwise hashes in
+# software on ARM64. It detects the instructions at run time on Linux, Android and Apple
+# systems only; elsewhere it uses them only when the build enables them as target features.
+# The feature also builds `sha2-asm`, which `sha2` does not call on ARM64 and which needs a C
+# toolchain for the target. Other targets ignore it under Cargo's feature resolver 2.
+sha2-aarch64 = ["dep:sha2"]
 
 [dependencies]
 ring = { optional = true, version = "0.17.14", default-features = false }
 sha2 = { version = "0.10.9", default-features = false, features = ["compress"] }
 zeroize = { version = "1.8", default-features = false, optional = true }
+
+# What `sha2-aarch64` turns on. Keep its version in step with `sha2` above. `sha2-asm` refuses
+# to build for Windows, and the ARM64 code of `sha2` 0.10 assumes little-endian.
+[target.'cfg(all(target_arch = "aarch64", target_endian = "little", not(windows)))'.dependencies]
+sha2 = { version = "0.10.9", default-features = false, features = ["asm"], optional = true }
 
 [dev-dependencies]
 # An independent HMAC to check the signer's own against.
