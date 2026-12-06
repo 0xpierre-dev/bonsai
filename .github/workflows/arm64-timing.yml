@@ -1,0 +1,197 @@
+name: ARM64 timing
+
+# Measurement only. It runs on this branch of the fork and is not meant for upstream.
+on:
+  push:
+    branches: [measure/arm64]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  timing:
+    name: Timing on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, macos-15]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Machine
+        run: |
+          uname -sm
+          if [ "$(uname -s)" = Linux ]; then
+            lscpu | grep -E 'Model name|Vendor ID|^CPU\(s\)|Flags' | cut -c1-600
+          else
+            sysctl -n machdep.cpu.brand_string hw.ncpu
+            sysctl hw.optional.arm.FEAT_SHA256 hw.optional.arm.FEAT_SHA512
+          fi
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup toolchain install 1.87 --profile minimal
+          rustup default stable
+          rustc --version
+      - name: Tests with default features
+        run: cargo test --locked
+      - name: Tests with sha2-aarch64
+        run: cargo test --locked --features sha2-aarch64
+      - name: Other checks with sha2-aarch64
+        run: |
+          try() { name=$1; shift; if "$@"; then echo "RESULT $name: pass"; else echo "RESULT $name: FAIL"; fi; }
+          try "portable verifier tests" cargo test --locked --no-default-features --features std
+          try "portable verifier tests with sha2-aarch64" cargo test --locked --no-default-features --features std,sha2-aarch64
+          try "clippy with sha2-aarch64" cargo clippy --locked --all-targets --features sha2-aarch64 -- -D warnings
+          try "Rust 1.87 with sha2-aarch64" cargo +1.87 check --locked --all-targets --features sha2-aarch64
+      - name: Build both timing binaries
+        run: |
+          cargo build --release --locked --example sign_timing
+          cp target/release/examples/sign_timing sign_timing_default
+          cargo build --release --locked --example sign_timing --features sha2-aarch64
+          cp target/release/examples/sign_timing sign_timing_aarch64
+          echo "sha2 features with sha2-aarch64:"
+          cargo tree --locked --features sha2-aarch64 -e features | grep 'sha2 feature' | sort -u
+      - name: SHA instructions in each binary
+        run: |
+          for f in sign_timing_default sign_timing_aarch64; do
+            echo "$f: $(objdump -d "$f" | grep -c sha256h) sha256h, $(objdump -d "$f" | grep -c sha512h) sha512h"
+          done
+      - name: Timings, interleaved
+        run: |
+          for run in 1 2 3 4 5 6 7; do
+            echo "== run $run, default features"
+            ./sign_timing_default
+            echo "== run $run, with sha2-aarch64"
+            ./sign_timing_aarch64
+          done | tee timings.txt
+          echo "distinct outputs: $(grep '^output' timings.txt | sort -u | wc -l)"
+          test "$(grep '^output' timings.txt | sort -u | wc -l)" -eq 1
+      - name: The same binary with SHA capability bits hidden
+        if: runner.os == 'Linux'
+        run: |
+          cat > mask.c <<'EOF'
+          #define _GNU_SOURCE
+          #include <asm/hwcap.h>
+          #include <dlfcn.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include <sys/auxv.h>
+
+          /* Hide SHA capability bits from getauxval(AT_HWCAP). HIDE_SHA=512 hides SHA-512 and
+             SHA-3, as on a CPU with SHA-256 only. HIDE_SHA=all hides SHA-256 as well. */
+          unsigned long getauxval(unsigned long type) {
+              unsigned long (*real)(unsigned long) =
+                  (unsigned long (*)(unsigned long))dlsym(RTLD_NEXT, "getauxval");
+              unsigned long value = real(type);
+              const char *hide = getenv("HIDE_SHA");
+              if (type == AT_HWCAP && hide) {
+                  value &= ~(unsigned long)(HWCAP_SHA512 | HWCAP_SHA3);
+                  if (strcmp(hide, "all") == 0) value &= ~(unsigned long)HWCAP_SHA2;
+              }
+              return value;
+          }
+          EOF
+          cc -shared -fPIC -O2 -o mask.so mask.c
+          for hide in 512 all; do
+            echo "== tests with sha2-aarch64, HIDE_SHA=$hide"
+            CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER="env LD_PRELOAD=$PWD/mask.so HIDE_SHA=$hide" \
+              cargo test --locked --features sha2-aarch64
+          done
+          for run in 1 2 3; do
+            for hide in 512 all; do
+              echo "== run $run, with sha2-aarch64, HIDE_SHA=$hide"
+              LD_PRELOAD=$PWD/mask.so HIDE_SHA=$hide ./sign_timing_aarch64
+            done
+          done | tee hidden.txt
+          cat timings.txt hidden.txt | grep '^output' | sort -u
+          test "$(cat timings.txt hidden.txt | grep '^output' | sort -u | wc -l)" -eq 1
+      - name: Build for iOS and run in the simulator
+        if: runner.os == 'macOS'
+        run: |
+          try() { name=$1; shift; if "$@"; then echo "RESULT $name: pass"; else echo "RESULT $name: FAIL"; fi; }
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+          for features in "" "--features sha2-aarch64"; do
+            try "iOS build ${features:-default}" cargo build --release --locked --example sign_timing --target aarch64-apple-ios $features
+            f=target/aarch64-apple-ios/release/examples/sign_timing
+            echo "iOS ${features:-default}: $(objdump -d "$f" | grep -c sha256h) sha256h, $(objdump -d "$f" | grep -c sha512h) sha512h"
+          done
+          try "iOS simulator build with sha2-aarch64" cargo build --release --locked --example sign_timing --target aarch64-apple-ios-sim --features sha2-aarch64
+          device=$(xcrun simctl list devices available | grep -m1 -oE 'iPhone.*\([0-9A-F-]{36}\)' | grep -oE '[0-9A-F-]{36}' || true)
+          echo "simulator device: ${device:-none}"
+          if [ -n "$device" ]; then
+            xcrun simctl boot "$device" || true
+            try "iOS simulator run with sha2-aarch64" xcrun simctl spawn "$device" "$PWD/target/aarch64-apple-ios-sim/release/examples/sign_timing"
+            xcrun simctl shutdown "$device" || true
+          fi
+
+  windows:
+    name: Windows, ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-11-arm, windows-latest]
+    steps:
+      - name: Keep line endings as committed
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc -vV
+      - name: The feature is ignored, and what sha2/asm does here
+        run: |
+          try() { name=$1; shift; if "$@"; then echo "RESULT $name: pass"; else echo "RESULT $name: FAIL"; fi; }
+          try "tests, default features" cargo test --locked
+          try "tests, sha2-aarch64" cargo test --locked --features sha2-aarch64
+          echo "sha2 features with sha2-aarch64:"
+          cargo tree --locked --features sha2-aarch64 -e features | grep 'sha2 feature' | sort -u
+          try "build with sha2/asm itself" cargo build --locked --features sha2/asm
+
+  other-targets:
+    name: x86-64 Linux and Android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+          rustup target add aarch64-linux-android
+          rustc --version
+      - name: x86-64 ignores the feature
+        run: |
+          lscpu | grep -E 'Model name' ; grep -o -m1 sha_ni /proc/cpuinfo || echo "no sha_ni"
+          cargo clippy --locked --all-targets --features sha2-aarch64 -- -D warnings
+          cargo test --locked --features sha2-aarch64
+          echo "sha2 features with sha2-aarch64:"
+          cargo tree --locked --features sha2-aarch64 -e features | grep 'sha2 feature' | sort -u
+          if cargo tree --locked --features sha2-aarch64 | grep sha2-asm; then exit 1; fi
+          echo "sha2 features with sha2-aarch64, big-endian ARM64:"
+          cargo tree --locked --features sha2-aarch64 -e features --target aarch64_be-unknown-linux-gnu | grep 'sha2 feature' | sort -u
+          if cargo tree --locked --features sha2-aarch64 --target aarch64_be-unknown-linux-gnu | grep sha2-asm; then exit 1; fi
+      - name: Build for Android
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q binutils-aarch64-linux-gnu
+          bin="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          "$bin/aarch64-linux-android24-clang" --version | head -1
+          export CC_aarch64_linux_android="$bin/aarch64-linux-android24-clang"
+          export AR_aarch64_linux_android="$bin/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$bin/aarch64-linux-android24-clang"
+          for features in "" "--features sha2-aarch64"; do
+            cargo build --release --locked --example sign_timing --target aarch64-linux-android $features
+            f=target/aarch64-linux-android/release/examples/sign_timing
+            echo "Android ${features:-default}: $(aarch64-linux-gnu-objdump -d "$f" | grep -c sha256h) sha256h, $(aarch64-linux-gnu-objdump -d "$f" | grep -c sha512h) sha512h"
+          done
